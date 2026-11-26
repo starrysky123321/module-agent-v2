@@ -1,43 +1,34 @@
-from collections.abc import Callable
-
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+"""Resume the workflow when the literature worker commits its result."""
 
 from module_agent.literature.domain.events import (
     LiteratureCompletedEvent,
     LiteratureCompletionConsumer,
 )
-from module_agent.workflow.coordinator import (
-    ModuleWorkflowCoordinator,
+from module_agent.shared.exceptions import (
+    LiteratureRunNotFoundError,
+    WorkflowLifecycleNotFoundError,
 )
-
-
-ModuleWorkflowCoordinatorFactory = Callable[
-    [AsyncSession],
-    ModuleWorkflowCoordinator,
-]
+from module_agent.workflow.coordinator import ModuleWorkflowCoordinator
 
 
 class LiteratureCompletionWorker:
-    """处理后台任务。"""
     def __init__(
         self,
         consumer: LiteratureCompletionConsumer,
-        session_factory: async_sessionmaker[AsyncSession],
-        coordinator_factory: ModuleWorkflowCoordinatorFactory,
+        coordinator: ModuleWorkflowCoordinator,
     ) -> None:
-        """初始化当前对象。"""
         self.consumer = consumer
-        self.session_factory = session_factory
-        self.coordinator_factory = coordinator_factory
+        self.coordinator = coordinator
 
     async def run(self) -> None:
-        """执行当前任务。"""
         await self.consumer.run(self._handle)
 
     async def _handle(self, event: LiteratureCompletedEvent) -> None:
-        async with self.session_factory() as session:
-            async with session.begin():
-                coordinator = self.coordinator_factory(session)
-                await coordinator.resume_after_literature_completion(
-                    event.run_id
-                )
+        try:
+            await self.coordinator.resume_after_literature_completion(
+                event.run_id,
+                job_message_id=event.job_message_id,
+            )
+        except (LiteratureRunNotFoundError, WorkflowLifecycleNotFoundError):
+            # A completion can already be in RabbitMQ when its task is deleted.
+            return

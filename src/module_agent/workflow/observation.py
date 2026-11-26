@@ -24,7 +24,7 @@ class WorkflowNodeExecution(BaseModel):
     literature_run_id: Annotated[int, Field(gt=0)]
     # 跨服务追踪 ID。
     trace_id: UUID
-    # LangGraph 节点名称。
+    # 工作流节点名称。
     node: Annotated[str, Field(min_length=1, max_length=64)]
     # 当前执行次数。
     attempt: Annotated[int, Field(ge=1)] = 1

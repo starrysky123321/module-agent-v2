@@ -24,3 +24,7 @@ class PdfResourceLimitError(PdfParseError):
 
 class PdfParseTimeoutError(PdfResourceLimitError):
     """PDF parsing exceeded its wall-clock time limit."""
+
+
+class RepositoryEvidenceLookupError(RuntimeError):
+    """A targeted repository lookup could not be completed."""

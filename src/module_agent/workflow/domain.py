@@ -186,6 +186,8 @@ class LiteratureCompletionSignal(BaseModel):
     # 关联的文献任务 ID。
     literature_run_id: int = Field(gt=0)
 
+    job_message_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
 
 class CodeWaitInterrupt(BaseModel):
     """表示工作流正在等待独立 Code Worker。"""

@@ -100,6 +100,20 @@ def render_verification_report_markdown(
     if not artifact.evidence:
         lines.append("- No repository evidence recorded.")
 
+    if artifact.evidence_harness_trace:
+        lines.extend(["", "## Evidence-gap search", ""])
+        for record in artifact.evidence_harness_trace:
+            lines.extend(
+                [
+                    f"- **Step {record.step}** · {_text(record.action)}",
+                    f"  - Query · {_text(record.query)}",
+                    f"  - New candidates · {record.new_candidates}",
+                    f"  - Best confidence · {record.best_confidence:g}",
+                ]
+            )
+            if record.stopped_reason:
+                lines.append(f"  - Stop reason · {_text(record.stopped_reason)}")
+
     lines.extend(
         [
             "",

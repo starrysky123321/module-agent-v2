@@ -14,38 +14,34 @@ from module_agent.workflow.adapters.database.deletion import SqlAlchemyTaskDelet
 @pytest.mark.parametrize("run_id", [True, 0, -1, "1"])
 def test_invalid_id_never_reaches_storage(run_id):
     repository = AsyncMock()
-    checkpoint = AsyncMock()
+    state_store = AsyncMock()
     with pytest.raises(ValueError):
-        asyncio.run(TaskDeletionService(repository, checkpoint).delete(run_id))
+        asyncio.run(TaskDeletionService(repository, state_store).delete(run_id))
     repository.delete_if_inactive.assert_not_awaited()
-    checkpoint.assert_not_awaited()
+    state_store.delete.assert_not_awaited()
 
 
 def test_database_rejection_preserves_checkpoint():
     repository = AsyncMock()
     repository.delete_if_inactive.side_effect = AppException("active", "task_is_active", 409)
-    checkpoint = AsyncMock()
+    state_store = AsyncMock()
     with pytest.raises(AppException):
-        asyncio.run(TaskDeletionService(repository, checkpoint).delete(9))
-    checkpoint.assert_not_awaited()
+        asyncio.run(TaskDeletionService(repository, state_store).delete(9))
+    state_store.delete.assert_not_awaited()
 
 
 def test_checkpoint_cleanup_failure_can_be_retried_after_record_deletion():
     repository = AsyncMock()
-    checkpoint = AsyncMock(side_effect=[None, RuntimeError("storage unavailable"), None, None])
-    service = TaskDeletionService(repository, checkpoint)
+    state_store = AsyncMock()
+    state_store.delete.side_effect = [RuntimeError("storage unavailable"), None]
+    service = TaskDeletionService(repository, state_store)
     with pytest.raises(AppException) as error:
         asyncio.run(service.delete(9))
     assert error.value.status_code == 503
     assert error.value.code == "task_checkpoint_cleanup_pending"
     assert "记录已删除" in error.value.message
     asyncio.run(service.delete(9))
-    assert checkpoint.await_args_list == [
-        call("workflow.thread:9"),
-        call("literature-run:9"),
-        call("workflow.thread:9"),
-        call("literature-run:9"),
-    ]
+    assert state_store.delete.await_args_list == [call(9), call(9)]
 
 
 def repository_case(literature="completed", workflow="completed", code=(), validation=(), experiment=None):

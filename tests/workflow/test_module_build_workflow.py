@@ -4,11 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore, WorkflowNode, WorkflowSnapshot
 
-from module_agent.workflow.domain import ModuleGraphState
+from module_agent.workflow.domain import LiteratureCompletionSignal, ModuleGraphState, PaperSelectionRequest
 from module_agent.code.application.agent import CodeAgent
 from module_agent.code.domain.artifact import (
     CodeArtifact,
@@ -94,127 +92,48 @@ def _report(
     )
 
 
-def _paper_selection_graph():
-    workflow = ModuleBuildWorkflow(
+def _workflow() -> ModuleBuildWorkflow:
+    return ModuleBuildWorkflow(
         literature_dispatcher=_dispatcher(),
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
-    )
-    builder = StateGraph(ModuleGraphState)
-    builder.add_node("paper_selection", workflow._paper_selection_node)
-    builder.add_edge(START, "paper_selection")
-    builder.add_edge("paper_selection", END)
-    return builder.compile(checkpointer=workflow.checkpointer)
-
-
-def _literature_wait_graph():
-    workflow = ModuleBuildWorkflow(
-        literature_dispatcher=_dispatcher(),
-        code_agent=_code_agent(),
-        code_input_loader=_code_input_loader(),
-        validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
-    )
-    builder = StateGraph(ModuleGraphState)
-    builder.add_node("literature_wait", workflow._literature_wait_node)
-    builder.add_edge(START, "literature_wait")
-    builder.add_edge("literature_wait", END)
-    return builder.compile(checkpointer=workflow.checkpointer)
-
-
-def test_module_build_workflow_requires_checkpointer() -> None:
-    workflow = ModuleBuildWorkflow(
-        literature_dispatcher=_dispatcher(),
-        code_agent=_code_agent(),
-        code_input_loader=_code_input_loader(),
-        validation_agent=_validation_agent(),
+        state_store=InMemoryWorkflowStateStore(),
     )
 
-    with pytest.raises(ValueError, match="checkpointer must be provided"):
-        workflow.build()
+
+async def _drive(engine: ModuleBuildWorkflow, state: ModuleGraphState) -> WorkflowSnapshot:
+    async with engine.state_store.lock(state["literature_run_id"]) as writer:
+        initial = WorkflowSnapshot(state)
+        await writer.save(initial)
+        return await engine.drive(writer, initial)
 
 
-def test_paper_selection_node_interrupts_and_resumes() -> None:
-    graph = _paper_selection_graph()
-    config = {"configurable": {"thread_id": "selection-resume"}}
-
-    paused = graph.invoke(
-        {
-            "literature_run_id": 7,
-            "status": "waiting_for_paper_selection",
-            "next_step": "paper_selection",
-            "code_requirements": "Keep existing requirement",
-        },
-        config,
+def test_paper_selection_preserves_existing_requirements() -> None:
+    result = _workflow()._paper_selection_node(
+        {"literature_run_id": 7, "code_requirements": "Keep existing requirement"},
+        PaperSelectionRequest(selected_paper_ids=[51, 42]),
     )
-
-    assert paused["__interrupt__"][0].value == {
-        "literature_run_id": 7,
-        "message": "Please select papers before continuing",
-    }
-
-    resumed = graph.invoke(
-        Command(resume={"selected_paper_ids": [51, 42]}),
-        config,
-    )
-
-    assert resumed["selected_paper_ids"] == [51, 42]
-    assert resumed["code_requirements"] == "Keep existing requirement"
-    assert resumed["status"] == "preparing_code"
-    assert resumed["next_step"] == "code"
+    assert result["selected_paper_ids"] == [51, 42]
+    assert result["code_requirements"] == "Keep existing requirement"
+    assert result["status"] == "preparing_code"
+    assert result["next_step"] == "code"
 
 
 def test_paper_selection_resume_can_replace_code_requirements() -> None:
-    graph = _paper_selection_graph()
-    config = {"configurable": {"thread_id": "selection-requirements"}}
-    graph.invoke(
-        {
-            "literature_run_id": 8,
-            "next_step": "paper_selection",
-        },
-        config,
+    result = _workflow()._paper_selection_node(
+        {"literature_run_id": 8},
+        PaperSelectionRequest(selected_paper_ids=[20], code_requirements="Use JAX"),
     )
+    assert result["code_requirements"] == "Use JAX"
 
-    resumed = graph.invoke(
-        Command(
-            resume={
-                "selected_paper_ids": [20],
-                "code_requirements": "Use JAX",
-            }
-        ),
-        config,
+
+def test_literature_wait_advances_to_selection() -> None:
+    result = _workflow()._literature_wait_node(
+        {"literature_run_id": 7}, LiteratureCompletionSignal(literature_run_id=7),
     )
-
-    assert resumed["code_requirements"] == "Use JAX"
-
-
-def test_literature_wait_node_interrupts_and_resumes() -> None:
-    graph = _literature_wait_graph()
-    config = {"configurable": {"thread_id": "literature-wait-resume"}}
-
-    paused = graph.invoke(
-        {
-            "literature_run_id": 7,
-            "status": "searching_literature",
-            "next_step": "literature",
-        },
-        config,
-    )
-
-    assert paused["__interrupt__"][0].value == {
-        "literature_run_id": 7,
-        "message": "Waiting for literature search to complete",
-    }
-
-    resumed = graph.invoke(
-        Command(resume={"literature_run_id": 7}),
-        config,
-    )
-
-    assert resumed["status"] == "waiting_for_paper_selection"
-    assert resumed["next_step"] == "paper_selection"
+    assert result["status"] == "waiting_for_paper_selection"
+    assert result["next_step"] == "paper_selection"
 
 
 def test_main_graph_moves_from_literature_wait_to_paper_selection() -> None:
@@ -252,55 +171,29 @@ def test_main_graph_moves_from_literature_wait_to_paper_selection() -> None:
         code_agent=code_agent,
         code_input_loader=code_input_loader,
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "literature-to-selection"}}
-
-    async def run_flow():
-        waiting_for_literature = await graph.ainvoke(
-            {
-                "literature_run_id": 7,
-                "status": "searching_literature",
-                "next_step": "literature",
-                "code_requirements": "Use PyTorch",
-            },
-            config,
-        )
-        waiting_for_selection = await graph.ainvoke(
-            Command(resume={"literature_run_id": 7}),
-            config,
-        )
-        completed_selection = await graph.ainvoke(
-            Command(resume={"selected_paper_ids": [51, 42]}),
-            config,
-        )
-        return (
-            waiting_for_literature,
-            waiting_for_selection,
-            completed_selection,
-        )
-
-    (
-        waiting_for_literature,
-        waiting_for_selection,
-        completed_selection,
-    ) = asyncio.run(run_flow())
-
-    assert waiting_for_literature["__interrupt__"][0].value == {
-        "literature_run_id": 7,
-        "message": "Waiting for literature search to complete",
-    }
-    assert waiting_for_literature["literature_message_id"] == "message-7"
-    dispatcher.dispatch.assert_awaited_once_with(
-        7,
-        resume_workflow=True,
+        state_store=InMemoryWorkflowStateStore(),
     )
+    async def run_flow():
+        literature = await _drive(graph, {
+            "literature_run_id": 7,
+            "status": "searching_literature",
+            "next_step": "literature",
+            "code_requirements": "Use PyTorch",
+        })
+        async with graph.state_store.lock(7) as writer:
+            selection = await graph.accept(
+                writer, literature, LiteratureCompletionSignal(literature_run_id=7),
+            )
+            completed = await graph.accept(
+                writer, selection, PaperSelectionRequest(selected_paper_ids=[51, 42]),
+            )
+        return literature, selection, completed.state
 
-    assert waiting_for_selection["__interrupt__"][0].value == {
-        "literature_run_id": 7,
-        "message": "Please select papers before continuing",
-    }
-
+    literature, selection, completed_selection = asyncio.run(run_flow())
+    assert literature.node is WorkflowNode.LITERATURE_WAIT
+    assert literature.state["literature_message_id"] == "message-7"
+    dispatcher.dispatch.assert_awaited_once_with(7, resume_workflow=True)
+    assert selection.node is WorkflowNode.PAPER_SELECTION
     assert completed_selection["selected_paper_ids"] == [51, 42]
     assert completed_selection["code_requirements"] == "Use PyTorch"
     assert completed_selection["status"] == "completed"
@@ -344,45 +237,35 @@ def test_main_graph_dispatches_code_job_and_pauses_for_worker() -> None:
         validation_agent=_validation_agent(),
         code_run_service=AsyncMock(spec=CodeRunService),
         code_job_queue=code_queue,
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "queued-code"}}
-
+        state_store=InMemoryWorkflowStateStore(),
+    )
     async def run_flow():
-        await graph.ainvoke(
-            {
-                "literature_run_id": 7,
-                "trace_id": "7df222d3-c065-462f-8f86-f474ff32aa61",
-                "status": "waiting_for_paper_selection",
-                "next_step": "paper_selection",
-                "compute_target": "gpu",
-            },
-            config,
-        )
-        return await graph.ainvoke(
-            Command(resume={"selected_paper_ids": [51]}),
-            config,
-        )
+        selection = await _drive(graph, {
+            "literature_run_id": 7,
+            "trace_id": "7df222d3-c065-462f-8f86-f474ff32aa61",
+            "status": "waiting_for_paper_selection",
+            "next_step": "paper_selection",
+            "compute_target": "gpu",
+        })
+        async with graph.state_store.lock(7) as writer:
+            return await graph.accept(
+                writer, selection, PaperSelectionRequest(selected_paper_ids=[51]),
+            )
 
     paused = asyncio.run(run_flow())
 
-    assert paused["status"] == "waiting_for_code"
-    assert paused["code_message_id"] == "code-message-1"
-    assert paused["__interrupt__"][0].value["literature_run_id"] == 7
+    assert paused.node is WorkflowNode.CODE_WAIT
+    assert paused.state["status"] == "waiting_for_code"
+    assert paused.state["code_message_id"] == "code-message-1"
     request = code_queue.enqueue.await_args.args[0]
     assert request.papers[0].paper_id == 51
     assert code_queue.enqueue.await_args.kwargs["compute_target"] is ComputeTarget.GPU
 
 
 def test_literature_wait_node_rejects_another_run_completion() -> None:
-    graph = _literature_wait_graph()
-    config = {"configurable": {"thread_id": "literature-wait-mismatch"}}
-    graph.invoke({"literature_run_id": 7}, config)
-
     with pytest.raises(ValueError, match="does not match workflow"):
-        graph.invoke(
-            Command(resume={"literature_run_id": 8}),
-            config,
+        _workflow()._literature_wait_node(
+            {"literature_run_id": 7}, LiteratureCompletionSignal(literature_run_id=8),
         )
 
 
@@ -391,7 +274,7 @@ def test_paper_selection_node_rejects_invalid_run_id(run_id: object) -> None:
     workflow = object.__new__(ModuleBuildWorkflow)
 
     with pytest.raises(ValueError, match="positive integer"):
-        workflow._paper_selection_node({"literature_run_id": run_id})  # type: ignore[typeddict-item]
+        workflow._paper_selection_node({"literature_run_id": run_id}, PaperSelectionRequest(selected_paper_ids=[1]))  # type: ignore[typeddict-item]
 
 
 @pytest.mark.parametrize("run_id", [None, 0, -1, True, "7"])
@@ -399,7 +282,7 @@ def test_literature_wait_node_rejects_invalid_run_id(run_id: object) -> None:
     workflow = object.__new__(ModuleBuildWorkflow)
 
     with pytest.raises(ValueError, match="positive integer"):
-        workflow._literature_wait_node({"literature_run_id": run_id})  # type: ignore[typeddict-item]
+        workflow._literature_wait_node({"literature_run_id": run_id}, LiteratureCompletionSignal(literature_run_id=7))  # type: ignore[typeddict-item]
 
 
 def test_literature_dispatch_records_successful_attempt() -> None:
@@ -409,7 +292,7 @@ def test_literature_dispatch_records_successful_attempt() -> None:
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
     )
 
     result = asyncio.run(
@@ -437,7 +320,7 @@ def test_literature_dispatch_converts_timeout_to_failure(
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
     )
     state: ModuleGraphState = {
         "literature_run_id": 7,
@@ -465,26 +348,25 @@ def test_main_graph_retries_literature_timeout_once() -> None:
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "literature-retry"}}
+        state_store=InMemoryWorkflowStateStore(),
+    )
 
-    result = asyncio.run(
-        graph.ainvoke(
+    snapshot = asyncio.run(
+        _drive(graph,
             {
                 "literature_run_id": 7,
                 "status": "searching_literature",
                 "next_step": "literature",
             },
-            config,
         )
     )
+    result = snapshot.state
 
     assert dispatcher.dispatch.await_count == 2
     assert result["literature_message_id"] == "message-after-retry"
     assert result["attempts"] == {"literature": 2}
     assert result["failure"] is None
-    assert result["__interrupt__"][0].value["literature_run_id"] == 7
+    assert snapshot.node is WorkflowNode.LITERATURE_WAIT
 
 
 def test_main_graph_stops_after_literature_retry_budget_is_exhausted() -> None:
@@ -495,20 +377,19 @@ def test_main_graph_stops_after_literature_retry_budget_is_exhausted() -> None:
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "literature-retry-stop"}}
+        state_store=InMemoryWorkflowStateStore(),
+    )
 
-    result = asyncio.run(
-        graph.ainvoke(
+    snapshot = asyncio.run(
+        _drive(graph,
             {
                 "literature_run_id": 7,
                 "status": "searching_literature",
                 "next_step": "literature",
             },
-            config,
         )
     )
+    result = snapshot.state
     failure = WorkflowFailure.model_validate(result["failure"])
 
     assert dispatcher.dispatch.await_count == 2
@@ -516,7 +397,7 @@ def test_main_graph_stops_after_literature_retry_budget_is_exhausted() -> None:
     assert result["status"] == "failed"
     assert result["next_step"] == "finish"
     assert failure.retryable is False
-    assert "__interrupt__" not in result
+    assert snapshot.node is WorkflowNode.FINISH
 
 
 @pytest.mark.parametrize("workspace_limit_mb", [None, 128])
@@ -547,7 +428,7 @@ def test_code_node_records_successful_attempt(workspace_limit_mb: int | None) ->
         code_agent=code_agent,
         code_input_loader=loader,
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
     )
 
     result = asyncio.run(
@@ -575,7 +456,7 @@ def test_code_node_converts_input_loading_error_to_failure() -> None:
         code_agent=code_agent,
         code_input_loader=loader,
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
     )
 
     result = asyncio.run(
@@ -612,21 +493,20 @@ def test_main_graph_does_not_retry_code_failure() -> None:
         code_agent=code_agent,
         code_input_loader=loader,
         validation_agent=_validation_agent(),
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "code-no-retry"}}
+        state_store=InMemoryWorkflowStateStore(),
+    )
 
-    result = asyncio.run(
-        graph.ainvoke(
+    snapshot = asyncio.run(
+        _drive(graph,
             {
                 "literature_run_id": 7,
                 "selected_paper_ids": [51],
                 "status": "preparing_code",
                 "next_step": "code",
             },
-            config,
         )
     )
+    result = snapshot.state
     failure = WorkflowFailure.model_validate(result["failure"])
 
     assert code_agent.run.await_count == 1
@@ -647,7 +527,7 @@ def test_validation_business_failure_still_completes_workflow() -> None:
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=validation_agent,
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
     )
 
     result = asyncio.run(
@@ -677,12 +557,11 @@ def test_main_graph_retries_validation_timeout_once() -> None:
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=validation_agent,
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "validation-retry"}}
+        state_store=InMemoryWorkflowStateStore(),
+    )
 
-    result = asyncio.run(
-        graph.ainvoke(
+    snapshot = asyncio.run(
+        _drive(graph,
             {
                 "literature_run_id": 7,
                 "selected_paper_ids": [51],
@@ -690,9 +569,9 @@ def test_main_graph_retries_validation_timeout_once() -> None:
                 "status": "validating",
                 "next_step": "validation",
             },
-            config,
         )
     )
+    result = snapshot.state
 
     assert validation_agent.run.await_count == 2
     assert result["attempts"] == {"validation": 2}
@@ -712,12 +591,11 @@ def test_main_graph_stops_after_validation_retry_budget_is_exhausted() -> None:
         code_agent=_code_agent(),
         code_input_loader=_code_input_loader(),
         validation_agent=validation_agent,
-        checkpointer=InMemorySaver(),
-    ).build()
-    config = {"configurable": {"thread_id": "validation-retry-stop"}}
+        state_store=InMemoryWorkflowStateStore(),
+    )
 
-    result = asyncio.run(
-        graph.ainvoke(
+    snapshot = asyncio.run(
+        _drive(graph,
             {
                 "literature_run_id": 7,
                 "selected_paper_ids": [51],
@@ -725,9 +603,9 @@ def test_main_graph_stops_after_validation_retry_budget_is_exhausted() -> None:
                 "status": "validating",
                 "next_step": "validation",
             },
-            config,
         )
     )
+    result = snapshot.state
     failure = WorkflowFailure.model_validate(result["failure"])
 
     assert validation_agent.run.await_count == 2

@@ -198,8 +198,6 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-module_agent}:${RABBITMQ_PASSWORD:-module_agent_dev}@rabbitmq:5672/${RABBITMQ_VHOST:-module_agent}
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
-      LANGGRAPH_STRICT_MSGPACK: "true"
       CODE_WORKSPACE_ROOT: /var/lib/module-agent/code-workspaces
       METRICS_PORT: "9102"
     volumes:
@@ -213,8 +211,6 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      langgraph-migrate:
-        condition: service_completed_successfully
 
   code-dead-worker:
     <<: *app-security
@@ -302,8 +298,6 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-module_agent}:${RABBITMQ_PASSWORD:-module_agent_dev}@rabbitmq:5672/${RABBITMQ_VHOST:-module_agent}
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
-      LANGGRAPH_STRICT_MSGPACK: "true"
       CODE_WORKSPACE_ROOT: /var/lib/module-agent/code-workspaces
     volumes:
       - module_agent_code_workspaces:/var/lib/module-agent/code-workspaces
@@ -316,8 +310,6 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      langgraph-migrate:
-        condition: service_completed_successfully
 
   api:
     <<: *app-security
@@ -341,8 +333,6 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-module_agent}:${RABBITMQ_PASSWORD:-module_agent_dev}@rabbitmq:5672/${RABBITMQ_VHOST:-module_agent}
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
-      LANGGRAPH_STRICT_MSGPACK: "true"
       CODE_WORKSPACE_ROOT: /var/lib/module-agent/code-workspaces
     volumes:
       - module_agent_code_workspaces:/var/lib/module-agent/code-workspaces
@@ -369,8 +359,6 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      langgraph-migrate:
-        condition: service_completed_successfully
 
   completion-recovery-worker:
     <<: *app-security
@@ -417,28 +405,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-  langgraph-migrate:
-    <<: *app-security
-    build: .
-    image: module-agent:dev
-    container_name: module-agent-langgraph-migrate
-    restart: "no"
-    command:
-      - uv
-      - run
-      - --no-sync
-      - python
-      - -m
-      - module_agent.cli.setup_langgraph_checkpointer
-    env_file:
-      - .env
-    environment:
-      LANGGRAPH_DATABASE_URL: postgresql://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
-      LANGGRAPH_STRICT_MSGPACK: "true"
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   prometheus:
     image: prom/prometheus:v3.7.3@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038
     container_name: module-agent-prometheus

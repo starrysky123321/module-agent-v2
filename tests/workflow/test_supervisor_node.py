@@ -2,7 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from langgraph.checkpoint.memory import InMemorySaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore
 
 from module_agent.code.application.agent import CodeAgent
 from module_agent.literature.application.dispatch import (
@@ -32,16 +32,8 @@ def workflow(supervisor_agent: AsyncMock) -> ModuleBuildWorkflow:
         validation_agent=AsyncMock(spec=ValidationAgent),
         code_input_loader=AsyncMock(spec=SelectedPaperCodeInputLoader),
         supervisor_agent=supervisor_agent,
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
     )
-
-
-def test_workflow_registers_supervisor_node() -> None:
-    supervisor_agent = AsyncMock(spec=SupervisorAgent)
-
-    graph = workflow(supervisor_agent).build()
-
-    assert "supervisor" in graph.nodes
 
 
 def test_supervisor_node_persists_serializable_decision() -> None:

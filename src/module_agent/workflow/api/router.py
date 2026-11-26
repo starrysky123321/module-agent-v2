@@ -41,7 +41,7 @@ async def get_workflow_resources(
     run_id: Annotated[int, Path(gt=0)],
     workflow_service: Annotated[ModuleWorkflowService, Depends(get_module_workflow_service)],
 ) -> ValidationPolicy | None:
-    """Return the budget persisted in the workflow checkpoint."""
+    """Return the budget persisted in the workflow state store."""
     return await workflow_service.get_resource_policy(run_id)
 
 

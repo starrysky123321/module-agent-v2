@@ -46,8 +46,16 @@ def test_manager_reuses_closes_and_recreates_client() -> None:
     assert reused_result is first_client
     assert recreated_result is second_client
     assert client_class.call_args_list == [
-        call(base_url="https://api.github.test", timeout=45.0),
-        call(base_url="https://api.github.test", timeout=45.0),
+        call(
+            base_url="https://api.github.test",
+            timeout=45.0,
+            follow_redirects=True,
+        ),
+        call(
+            base_url="https://api.github.test",
+            timeout=45.0,
+            follow_redirects=True,
+        ),
     ]
     first_client.aclose.assert_awaited_once_with()
     second_client.aclose.assert_not_awaited()

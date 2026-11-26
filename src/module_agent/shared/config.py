@@ -97,10 +97,6 @@ class AppSettings(BaseSettings):
     # 单次 Qwen 调用超时时间，单位为秒。
     qwen_call_timeout_seconds: float = Field(default=180.0, gt=0, le=3600)
     
-    # LangGraph checkpoint 数据库地址。
-    langgraph_database_url: str = ""
-    langgraph_database_url_file: Path | None = None
-
     # Completion 死信最多自动重放的次数。
     completion_dead_letter_replay_limit: int = Field(
         default=3,
@@ -240,7 +236,6 @@ class AppSettings(BaseSettings):
         "semantic_scholar_api_key": "semantic_scholar_api_key_file",
         "github_token": "github_token_file",
         "qwen_api_key": "qwen_api_key_file",
-        "langgraph_database_url": "langgraph_database_url_file",
         "typesafe_api_key": "typesafe_api_key_file",
     }
 
@@ -304,7 +299,6 @@ def validate_runtime_security(settings: AppSettings) -> None:
         "DATABASE_URL": settings.database_url,
         "REDIS_URL": settings.redis_url,
         "RABBITMQ_URL": settings.rabbitmq_url,
-        "LANGGRAPH_DATABASE_URL": settings.langgraph_database_url,
     }
     missing = [name for name, value in required_urls.items() if not value]
     if missing:

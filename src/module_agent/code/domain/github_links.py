@@ -7,8 +7,7 @@ from urllib.parse import urlparse
 GITHUB_PATTERN = re.compile(
     r"https?://(?:www\.)?github\s*\.\s*com\s*/\s*"
     r"(?P<owner>[A-Za-z0-9_.-]+)\s*/\s*"
-    r"(?P<repo>[A-Za-z0-9_]+(?:[.-](?:[ \t]*\r?\n[ \t]*)?"
-    r"[A-Za-z0-9_]+)*)",
+    r"(?P<repo>[A-Za-z0-9_]+(?:-(?:[ \t]*\r?\n[ \t]*)?[A-Za-z0-9_]+|\.[A-Za-z0-9_]+)*)",
     re.IGNORECASE,
 )
 _CODE_DECLARATION = re.compile(

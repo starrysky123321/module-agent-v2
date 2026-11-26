@@ -174,7 +174,7 @@ class LiteratureBundle(BaseModel):
 
 
 class LiteratureAgentState(TypedDict):
-    """Literature Agent 子图内部使用的可持久化 JSON 状态。"""
+    """Literature Agent 的 JSON 状态结构。"""
 
     # 本次处理的输入请求。
     request: dict[str, Any]

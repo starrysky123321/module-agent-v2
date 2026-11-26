@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from langgraph.checkpoint.memory import InMemorySaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore
 
 from module_agent.bootstrap.factories.validation_agent import (
     build_validation_agent,
@@ -192,8 +192,8 @@ def test_m8_workflow_persists_runs_trace_and_node_observations() -> None:
         ),
         lifecycle_service=lifecycle,
         node_execution_recorder=node_executions,
-        checkpointer=InMemorySaver(),
-    ).build()
+        state_store=InMemoryWorkflowStateStore(),
+    )
     service = ModuleWorkflowService(graph, lifecycle)
 
     async def execute():

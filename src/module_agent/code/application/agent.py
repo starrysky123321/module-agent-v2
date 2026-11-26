@@ -1,12 +1,14 @@
 import asyncio
 from pathlib import Path
 
+from module_agent.code.application.harness import BoundedRepositoryEvidenceHarness
 from module_agent.code.application.scoring import RepositoryScoringService
 from module_agent.code.domain.artifact import (
     CodeAvailabilityStatus,
     CodeArtifact,
     CodeArtifactOrigin,
     CodeArtifactStatus,
+    HarnessStepRecord,
     RepositoryAbstentionReason,
 )
 from module_agent.code.domain.ports import (
@@ -50,6 +52,7 @@ class CodeAgent:
         search_limit: int = 10,
         workspace_budget: WorkspaceBudgetGuard | None = None,
         max_concurrent_papers: int = 2,
+        evidence_harness: BoundedRepositoryEvidenceHarness | None = None,
     ) -> None:
         """注入仓库搜索、获取、规划和工作区能力。"""
         if confidence_threshold < 0 or confidence_threshold > 1:
@@ -73,6 +76,7 @@ class CodeAgent:
         self.search_limit = search_limit  # 每篇论文最多搜索数量。
         self.workspace_budget = workspace_budget
         self.max_concurrent_papers = max_concurrent_papers
+        self.evidence_harness = evidence_harness
     
     
     async def run(self, request: CodeAgentRequest) -> list[CodeArtifact]:
@@ -234,6 +238,15 @@ class CodeAgent:
         """搜索并评分候选，决定获取仓库还是生成复现计划。"""
         candidates = await self.searcher.search(paper, limit=self.search_limit)
         scored_candidates = self.scorer.score_many(paper, candidates)
+        harness_trace: list[HarnessStepRecord] = []
+        if self.evidence_harness is not None:
+            scored_candidates, harness_trace = await self.evidence_harness.run(
+                paper,
+                scored_candidates,
+                self.scorer,
+                self.confidence_threshold,
+                search_limit=self.search_limit,
+            )
         best = scored_candidates[0] if scored_candidates else None
         if best is None or best.confidence < self.confidence_threshold:
             try:
@@ -250,6 +263,7 @@ class CodeAgent:
                     error=redact_sensitive_text(str(exc).strip() or type(exc).__name__),
                 )
             artifact.abstention_reason = RepositoryAbstentionReason.INSUFFICIENT_EVIDENCE
+            artifact.evidence_harness_trace = harness_trace
             artifact.warnings.append(
                 f"insufficient_evidence: No repository candidate met the "
                 f"confidence threshold ({self.confidence_threshold:g})"
@@ -278,6 +292,7 @@ class CodeAgent:
                 )
                 continue
             artifact.warnings = [*fetch_warnings, *artifact.warnings]
+            artifact.evidence_harness_trace = harness_trace
             return artifact
 
         return CodeArtifact(
@@ -288,6 +303,7 @@ class CodeAgent:
             confidence=best.confidence,
             evidence=best.evidence,
             abstention_reason=RepositoryAbstentionReason.FETCH_FAILED,
+            evidence_harness_trace=harness_trace,
             warnings=fetch_warnings,
             error=f"fetch_failed: Git could not fetch any of "
             f"{len(fetch_warnings)} trusted repository candidate(s)",

@@ -16,9 +16,6 @@ def production_settings(**overrides: object) -> AppSettings:
         ),
         "redis_url": "redis://agent:strong-cache@redis:6379/0",
         "rabbitmq_url": "amqp://agent:strong-mq@mq:5672/agent",
-        "langgraph_database_url": (
-            "postgresql://agent:strong-db@db:5432/agent"
-        ),
         "code_workspace_root": Path("/var/lib/module-agent/workspaces"),
         "api_auth_token": "a-secure-production-token-that-is-long-enough",
         "api_rate_limit_enabled": True,

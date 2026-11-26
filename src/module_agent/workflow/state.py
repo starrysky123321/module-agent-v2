@@ -1,7 +1,5 @@
 """Pure state construction and transition helpers for workflow services."""
 
-from langchain_core.runnables import RunnableConfig
-
 from module_agent.code.domain.jobs import ComputeTarget
 from module_agent.supervision.domain import (
     WorkflowFailure,
@@ -19,22 +17,10 @@ from module_agent.workflow.domain import (
 from module_agent.workflow.lifecycle import ModuleWorkflowRunStatus
 
 
-def validate_run_id(run_id: int) -> None:
+def validate_run_id(run_id: object) -> None:
     """Reject bool and non-positive identifiers at the service boundary."""
     if type(run_id) is not int or run_id <= 0:
         raise ValueError("run_id must be a positive integer")
-
-
-def workflow_thread_id(run_id: int, *, legacy: bool = False) -> str:
-    prefix = "literature-run" if legacy else "workflow.thread"
-    return f"{prefix}:{run_id}"
-
-
-def workflow_config(run_id: int, *, legacy: bool = False) -> RunnableConfig:
-    """Return the stable LangGraph thread configuration for one run."""
-    return RunnableConfig(
-        configurable={"thread_id": workflow_thread_id(run_id, legacy=legacy)}
-    )
 
 
 def build_initial_state(
@@ -49,7 +35,7 @@ def build_initial_state(
     status: WorkflowStatus,
     next_step: SupervisorStep,
 ) -> ModuleGraphState:
-    """Serialize API models into the checkpoint-safe initial graph state."""
+    """Serialize API models into the initial workflow state."""
     return {
         "literature_run_id": run_id,
         "trace_id": str(trace_id),
@@ -76,9 +62,6 @@ def lifecycle_status_for_graph(
     if not isinstance(raw_status, str):
         return None
     return {
-        WorkflowStatus.WAITING_FOR_CODE.value: (
-            ModuleWorkflowRunStatus.WAITING_FOR_CODE
-        ),
         WorkflowStatus.COMPLETED.value: ModuleWorkflowRunStatus.COMPLETED,
         WorkflowStatus.FAILED.value: ModuleWorkflowRunStatus.FAILED,
         WorkflowStatus.CANCELLED.value: ModuleWorkflowRunStatus.CANCELLED,
@@ -113,7 +96,7 @@ def failure_message(state: ModuleGraphState) -> str | None:
     return message if isinstance(message, str) else None
 
 
-def apply_timeout_failure(values: dict[str, object]) -> None:
+def apply_timeout_failure(values: ModuleGraphState) -> None:
     """Convert a lifecycle timeout into a terminal graph failure."""
     raw_step = values.get("next_step", SupervisorStep.FINISH.value)
     try:

@@ -203,6 +203,7 @@ def test_mcp_verify_repo_inspect_local_and_plan(tmp_path: Path) -> None:
                         "title": "DropEdge: Towards Deep Graph Convolutional Networks",
                         "authors": ["Yu Rong"],
                         "doi": "10.48550/arXiv.1907.10903",
+                        "abstract": "Our code is available at https://github.com/DropEdge/DropEdge.",
                     },
                 },
             }

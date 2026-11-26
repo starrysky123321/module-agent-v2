@@ -1,11 +1,9 @@
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock
-from uuid import uuid4
+from unittest.mock import ANY, AsyncMock
 
 import pytest
-from langgraph.checkpoint.memory import InMemorySaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore, WorkflowNode, WorkflowSnapshot
 
 from module_agent.shared.exceptions import (
     WorkflowAlreadyProgressedError,
@@ -23,7 +21,6 @@ from module_agent.workflow.domain import (
     WorkflowStatus,
 )
 from module_agent.code.application.agent import CodeAgent
-from module_agent.code.domain.jobs import ComputeTarget
 from module_agent.code.domain.artifact import (
     CodeArtifact,
     CodeArtifactOrigin,
@@ -34,7 +31,6 @@ from module_agent.code.domain.request import CodePaperInput
 from module_agent.literature.application.dispatch import LiteratureRunDispatcher
 from module_agent.workflow.code_input import SelectedPaperCodeInputLoader
 from module_agent.workflow.service import ModuleWorkflowService
-from module_agent.workflow.state import build_initial_state, workflow_config
 from module_agent.workflow.graph import ModuleBuildWorkflow
 from module_agent.bootstrap.factories.validation_agent import (
     build_validation_agent,
@@ -89,9 +85,9 @@ def _service_with_dispatcher(lifecycle_service=None) -> tuple[ModuleWorkflowServ
         validation_agent=build_validation_agent(
             workspace_root=Path.cwd()
         ),
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
         lifecycle_service=lifecycle_service,
-    ).build()
+    )
     return ModuleWorkflowService(graph, lifecycle_service), dispatcher
 
 
@@ -131,7 +127,7 @@ def test_confirming_after_days_of_human_wait_resumes_clock_before_graph_nodes(mo
     async def verify():
         await service.start_paper_selection(7)
         clock[0] += timedelta(days=3)
-        restarted = ModuleWorkflowService(service.graph, ModuleWorkflowLifecycleService(repository, default_timeout_seconds=3600))
+        restarted = ModuleWorkflowService(service.engine, ModuleWorkflowLifecycleService(repository, default_timeout_seconds=3600))
         assert (await restarted.get_lifecycle(7)).status is ModuleWorkflowRunStatus.WAITING_FOR_SELECTION
         result = await restarted.resume_paper_selection(7, PaperSelectionRequest(selected_paper_ids=[51]))
         assert result["status"] == "completed"
@@ -149,48 +145,11 @@ def test_resource_budget_survives_service_recreation_and_final_result() -> None:
 
     async def run():
         await service.start_paper_selection(7, validation_policy=policy)
-        restored = ModuleWorkflowService(service.graph)
+        restored = ModuleWorkflowService(service.engine)
         assert await restored.get_resource_policy(7) == policy
         await restored.resume_paper_selection(7, PaperSelectionRequest(selected_paper_ids=[51]))
         result = await restored.get_result(7)
         assert result.validation_policy == policy
-
-    asyncio.run(run())
-
-
-def test_service_resumes_an_existing_legacy_checkpoint() -> None:
-    service = _service()
-    old_config = workflow_config(7, legacy=True)
-    new_config = workflow_config(7)
-
-    async def run() -> None:
-        await service.graph.ainvoke(
-            build_initial_state(
-                run_id=7,
-                trace_id=uuid4(),
-                code_requirements="Use PyTorch",
-                validation_policy=None,
-                sandbox_options=None,
-                validation_requirements=None,
-                compute_target=ComputeTarget.CPU,
-                status=WorkflowStatus.WAITING_FOR_PAPER_SELECTION,
-                next_step=SupervisorStep.PAPER_SELECTION,
-            ),
-            old_config,
-        )
-
-        restored = ModuleWorkflowService(service.graph)
-        prompt = await restored.start_paper_selection(7)
-        await restored.resume_paper_selection(
-            7, PaperSelectionRequest(selected_paper_ids=[51])
-        )
-        result = await restored.get_result(7)
-
-        assert prompt.literature_run_id == 7
-        assert result.status is WorkflowStatus.COMPLETED
-        assert result.selected_paper_ids == [51]
-        assert (await service.graph.aget_state(new_config)).created_at is None
-        assert (await service.graph.aget_state(old_config)).values["status"] == "completed"
 
     asyncio.run(run())
 
@@ -326,20 +285,17 @@ def test_service_rejects_resume_before_workflow_is_started() -> None:
         )
 
 
-def test_service_rejects_second_resume_after_selection_is_completed() -> None:
+def test_service_treats_second_selection_resume_as_a_noop() -> None:
     service = _service()
 
     async def resume_twice() -> None:
         await service.start_paper_selection(7)
         request = PaperSelectionRequest(selected_paper_ids=[51])
-        await service.resume_paper_selection(7, request)
-        await service.resume_paper_selection(7, request)
+        result = await service.resume_paper_selection(7, request)
+        assert await service.resume_paper_selection(7, request) == result
+        service.engine.code_agent.run.assert_awaited_once()
 
-    with pytest.raises(
-        WorkflowNotWaitingForSelectionError,
-        match="not waiting for paper selection",
-    ):
-        asyncio.run(resume_twice())
+    asyncio.run(resume_twice())
 
 
 def test_service_returns_existing_interrupt_when_started_twice() -> None:
@@ -386,16 +342,16 @@ def test_service_rejects_invalid_run_id(run_id: int) -> None:
         )
 
 
-def test_service_rejects_graph_that_does_not_interrupt() -> None:
-    graph = MagicMock()
-    graph.aget_state = AsyncMock(
-        return_value=SimpleNamespace(interrupts=(), values={}, created_at=None)
-    )
-    graph.ainvoke = AsyncMock(return_value={})
-    service = ModuleWorkflowService(graph)
-
+def test_service_requires_selection_wait_from_engine(monkeypatch) -> None:
+    service = _service()
+    monkeypatch.setattr(service.engine, "drive", AsyncMock(return_value=WorkflowSnapshot({}, WorkflowNode.FINISH)))
     with pytest.raises(RuntimeError, match="did not pause"):
         asyncio.run(service.start_paper_selection(7))
+
+
+async def _save_state(service, state, node=WorkflowNode.FINISH):
+    async with service.state_store.lock(7) as writer:
+        await writer.save(WorkflowSnapshot(state, node))
 
 
 def test_service_reads_reproduction_artifacts_from_checkpoint() -> None:
@@ -429,32 +385,17 @@ def test_service_validates_repository_artifact_from_checkpoint() -> None:
         local_path="/workspaces/run-7/paper-8/repository",
         confidence=0.9,
     )
-    graph = MagicMock()
-    graph.aget_state = AsyncMock(
-        return_value=SimpleNamespace(
-            created_at="saved",
-            values={
-                "code_artifacts": [expected.model_dump(mode="json")]
-            }
-        )
-    )
-    service = ModuleWorkflowService(graph)
+    service = _service()
 
-    artifacts = asyncio.run(service.get_code_artifacts(7))
+    async def verify():
+        await _save_state(service, {"code_artifacts": [expected.model_dump(mode="json")]})
+        assert await service.get_code_artifacts(7) == [expected]
 
-    assert artifacts == [expected]
-    config = graph.aget_state.await_args.args[0]
-    assert config["configurable"]["thread_id"] == "workflow.thread:7"
+    asyncio.run(verify())
 
 
 def test_service_returns_empty_artifacts_before_code_step() -> None:
-    graph = MagicMock()
-    graph.aget_state = AsyncMock(
-        return_value=SimpleNamespace(values={}, created_at=None)
-    )
-    service = ModuleWorkflowService(graph)
-
-    assert asyncio.run(service.get_code_artifacts(7)) == []
+    assert asyncio.run(_service().get_code_artifacts(7)) == []
 
 
 def test_service_reads_validation_reports_after_workflow_completion() -> None:
@@ -475,13 +416,7 @@ def test_service_reads_validation_reports_after_workflow_completion() -> None:
 
 
 def test_service_returns_empty_reports_before_validation_step() -> None:
-    graph = MagicMock()
-    graph.aget_state = AsyncMock(
-        return_value=SimpleNamespace(values={}, created_at=None)
-    )
-    service = ModuleWorkflowService(graph)
-
-    assert asyncio.run(service.get_validation_reports(7)) == []
+    assert asyncio.run(_service().get_validation_reports(7)) == []
 
 
 @pytest.mark.parametrize("run_id", [0, -1, True])
@@ -531,42 +466,35 @@ def test_service_builds_final_failed_result_from_checkpoint() -> None:
         attempt=2,
         error_type="TimeoutError",
     )
-    graph = MagicMock()
-    graph.aget_state = AsyncMock(
-        return_value=SimpleNamespace(
-            created_at="saved",
-            values={
-                "literature_run_id": 7,
-                "status": WorkflowStatus.FAILED.value,
-                "attempts": {SupervisorStep.VALIDATION.value: 2},
-                "failure": failure.model_dump(mode="json"),
-            }
-        )
-    )
+    service = _service()
 
-    result = asyncio.run(ModuleWorkflowService(graph).get_result(7))
+    async def read_result():
+        await _save_state(service, {
+            "literature_run_id": 7,
+            "status": WorkflowStatus.FAILED.value,
+            "attempts": {SupervisorStep.VALIDATION.value: 2},
+            "failure": failure.model_dump(mode="json"),
+        })
+        return await service.get_result(7)
 
+    result = asyncio.run(read_result())
     assert result.status is WorkflowStatus.FAILED
     assert result.failure == failure
     assert result.attempts[SupervisorStep.VALIDATION] == 2
-    config = graph.aget_state.await_args.args[0]
-    assert config["configurable"]["thread_id"] == "workflow.thread:7"
 
 
 def test_service_rejects_result_query_while_workflow_is_running() -> None:
-    graph = MagicMock()
-    graph.aget_state = AsyncMock(
-        return_value=SimpleNamespace(
-            created_at="saved",
-            values={
-                "literature_run_id": 7,
-                "status": WorkflowStatus.VALIDATING.value,
-            }
-        )
-    )
+    service = _service()
+
+    async def read_result():
+        await _save_state(service, {
+            "literature_run_id": 7,
+            "status": WorkflowStatus.VALIDATING.value,
+        }, WorkflowNode.VALIDATION)
+        return await service.get_result(7)
 
     with pytest.raises(WorkflowResultNotReadyError) as exc_info:
-        asyncio.run(ModuleWorkflowService(graph).get_result(7))
+        asyncio.run(read_result())
 
     assert exc_info.value.run_id == 7
     assert exc_info.value.status == WorkflowStatus.VALIDATING.value
@@ -591,12 +519,8 @@ def test_service_deduplicates_result_warnings_in_original_order() -> None:
             **reports[1],
             "warnings": ["shared warning", "second warning"],
         }
-        values = {**state, "validation_reports": reports}
-        graph = MagicMock()
-        graph.aget_state = AsyncMock(
-            return_value=SimpleNamespace(values=values, created_at="saved")
-        )
-        return await ModuleWorkflowService(graph).get_result(7)
+        await _save_state(service, {**state, "validation_reports": reports})
+        return await service.get_result(7)
 
     result = asyncio.run(complete_and_read_result())
 

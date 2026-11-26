@@ -1,1 +1,0 @@
-"""Shared workflow checkpoint infrastructure."""

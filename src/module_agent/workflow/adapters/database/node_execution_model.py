@@ -43,7 +43,7 @@ class WorkflowNodeExecutionModel(Base):
         PostgreSQLUUID(as_uuid=True),
         nullable=False,
     )
-    # LangGraph 节点名称。
+    # 工作流节点名称。
     node: Mapped[str] = mapped_column(String(64), nullable=False)
     # 当前执行次数。
     attempt: Mapped[int] = mapped_column(Integer, nullable=False)

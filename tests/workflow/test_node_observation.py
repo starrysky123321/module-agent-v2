@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from langgraph.checkpoint.memory import InMemorySaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore, WorkflowSnapshot
 
 from module_agent.bootstrap.factories.validation_agent import (
     build_validation_agent,
@@ -39,22 +39,22 @@ def test_graph_records_completed_and_interrupted_nodes() -> None:
         validation_agent=build_validation_agent(
             workspace_root=Path.cwd()
         ),
-        checkpointer=InMemorySaver(),
+        state_store=InMemoryWorkflowStateStore(),
         node_execution_recorder=recorder,
-    ).build()
+    )
     trace_id = uuid4()
 
-    asyncio.run(
-        graph.ainvoke(
-            {
-                "literature_run_id": 7,
-                "trace_id": str(trace_id),
-                "status": "searching_literature",
-                "next_step": "literature",
-            },
-            {"configurable": {"thread_id": "observed-workflow"}},
-        )
-    )
+    async def run():
+        initial = WorkflowSnapshot({
+            "literature_run_id": 7,
+            "trace_id": str(trace_id),
+            "status": "searching_literature",
+            "next_step": "literature",
+        })
+        async with graph.state_store.lock(7) as writer:
+            await graph.drive(writer, initial)
+
+    asyncio.run(run())
 
     executions = [call.args[0] for call in recorder.record.await_args_list]
     assert [execution.node for execution in executions] == [

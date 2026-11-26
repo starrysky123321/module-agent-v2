@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from module_agent.code.domain.jobs import ComputeTarget
-from module_agent.workflow.domain import SupervisorStep, WorkflowStatus
+from module_agent.workflow.domain import ModuleGraphState, SupervisorStep, WorkflowStatus
 from module_agent.workflow.lifecycle import ModuleWorkflowRunStatus
 from module_agent.workflow.state import (
     apply_timeout_failure,
@@ -12,21 +12,15 @@ from module_agent.workflow.state import (
     lifecycle_status_for_graph,
     resumable_wait_status,
     validate_run_id,
-    workflow_config,
 )
 
 
-def test_workflow_identity_helpers_reject_bool_and_build_thread_id() -> None:
+def test_workflow_run_id_rejects_bool() -> None:
     with pytest.raises(ValueError, match="positive integer"):
         validate_run_id(True)
 
     validate_run_id(7)
-    assert workflow_config(7)["configurable"]["thread_id"] == (
-        "workflow.thread:7"
-    )
-    assert workflow_config(7, legacy=True)["configurable"]["thread_id"] == (
-        "literature-run:7"
-    )
+
 
 
 def test_build_initial_state_serializes_checkpoint_values() -> None:
@@ -62,7 +56,7 @@ def test_graph_status_mappings_only_accept_known_strings() -> None:
 
 
 def test_timeout_failure_preserves_attempt_and_extracts_message() -> None:
-    values: dict[str, object] = {
+    values: ModuleGraphState = {
         "next_step": "validation",
         "attempts": {"validation": 3},
     }

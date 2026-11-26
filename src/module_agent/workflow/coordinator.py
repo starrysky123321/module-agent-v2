@@ -1,4 +1,7 @@
-from module_agent.shared.exceptions import LiteratureRunStateError
+from module_agent.shared.exceptions import (
+    LiteratureRunStateError,
+    PaperSelectionAlreadyExistsError,
+)
 from module_agent.literature.domain.run import LiteratureRunStatus
 from module_agent.literature.domain.selection import PaperSelection
 from module_agent.workflow.domain import (
@@ -78,17 +81,19 @@ class ModuleWorkflowCoordinator:
     async def resume_after_literature_completion(
         self,
         run_id: int,
+        *,
+        job_message_id: str | None = None,
     ) -> PaperSelectionInterrupt:
-        """恢复暂停的流程。"""
-        run = await self.run_service.get_run(run_id)
+        async def require_completed() -> None:
+            run = await self.run_service.get_run(run_id)
+            if run.status is not LiteratureRunStatus.COMPLETED:
+                raise LiteratureRunStateError(run_id, "resume literature workflow")
 
-        if run.status is not LiteratureRunStatus.COMPLETED:
-            raise LiteratureRunStateError(
-                run_id,
-                "resume literature workflow",
-            )
-
-        return await self.workflow_service.resume_literature_workflow(run_id)
+        return await self.workflow_service.resume_literature_workflow(
+            run_id,
+            job_message_id=job_message_id,
+            require_completed=require_completed,
+        )
 
     async def start_paper_selection(
         self,
@@ -134,15 +139,16 @@ class ModuleWorkflowCoordinator:
         run_id: int,
         request: PaperSelectionRequest,
     ) -> PaperSelection:
-        """确认用户选择，并从 checkpoint 恢复下游流程。"""
-        selection = await self.selection_service.confirm_selection(
-            run_id,
-            request,
-        )
-
-        await self.workflow_service.resume_paper_selection(
-            run_id,
-            request,
-        )
-
+        """Persist the selection before resuming, including on a client retry."""
+        try:
+            selection = await self.selection_service.confirm_selection(run_id, request)
+        except PaperSelectionAlreadyExistsError:
+            selection = await self.selection_service.get_selection(run_id)
+            if selection is None:
+                raise
+            request = PaperSelectionRequest(
+                selected_paper_ids=selection.selected_paper_ids,
+                code_requirements=selection.code_requirements,
+            )
+        await self.workflow_service.resume_paper_selection(run_id, request)
         return selection

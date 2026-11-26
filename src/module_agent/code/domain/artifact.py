@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -112,6 +112,23 @@ class RepairAttemptRecord(BaseModel):
     error: str | None = None
 
 
+class HarnessStepRecord(BaseModel):
+    """Audit record for one targeted repository evidence lookup."""
+
+    step: Annotated[int, Field(ge=1, le=5)]
+    action: NonEmptyText
+    query: NonEmptyText
+    new_candidates: Annotated[int, Field(ge=0)]
+    best_confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    stopped_reason: Literal[
+        "confidence_threshold",
+        "diminishing_returns",
+        "max_steps",
+        "queries_exhausted",
+        "lookup_failed",
+    ] | None = None
+
+
 class ReproductionPlan(BaseModel):
     """封装 ReproductionPlan 相关的数据和行为。"""
     # 论文希望解决的研究问题。
@@ -183,6 +200,8 @@ class CodeArtifact(BaseModel):
     error: str | None = None
     # 沙箱验证失败后的有界自动修复记录。
     repair_history: list[RepairAttemptRecord] = Field(default_factory=list)
+    # 初始仓库证据不足时的定向补查记录。
+    evidence_harness_trace: list[HarnessStepRecord] = Field(default_factory=list)
     # 该论文真实模型调用的耗时、结果与 provider 用量，不接受模型自行填写。
     llm_metrics: list[ModelCallMetric] = Field(default_factory=list)
 

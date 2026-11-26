@@ -23,8 +23,10 @@ from module_agent.code.domain.errors import (
 )
 from module_agent.code.domain.request import CodePaperInput
 from module_agent.code.domain.github_links import (
+    declared_implementation_links,
     extract_repository_links,
     parse_repository_url,
+    repository_key,
 )
 
 MAX_PDF_BYTES = 25 * 1024 * 1024
@@ -46,6 +48,7 @@ class PdfRepositorySearcher:
         self,
         client: httpx.AsyncClient,
         *,
+        headers: dict[str, str] | None = None,
         max_bytes: int = MAX_PDF_BYTES,
         timeout_seconds: float = 30.0,
         parse_timeout_seconds: float = PDF_PARSE_TIMEOUT_SECONDS,
@@ -62,6 +65,7 @@ class PdfRepositorySearcher:
         ):
             raise ValueError("PDF download limits must be positive")
         self.client = client
+        self.headers = headers
         self.max_bytes = max_bytes
         self.timeout_seconds = timeout_seconds
         self.parse_timeout_seconds = parse_timeout_seconds
@@ -104,13 +108,88 @@ class PdfRepositorySearcher:
             return []
 
         for link in github_links_limit:
-            repo = await get_github_repository(self.client, link)
+            try:
+                repo = await get_github_repository(
+                    self.client,
+                    link,
+                    headers=self.headers,
+                )
+            except httpx.HTTPError:
+                continue
             if repo is None:
                 continue
 
             repositories.append(repo)
 
         return repositories
+
+    async def search_github_links_with_declarations(
+        self,
+        paper: CodePaperInput,
+        *,
+        limit: int = 10,
+    ) -> list[tuple[dict[str, Any], bool]]:
+        """提取 PDF 中的仓库，并标明哪些在正文中被明确声明为论文自身实现。"""
+        if not 1 <= limit <= 100:
+            raise ValueError("PDF repository search limit must be between 1 and 100")
+
+        url = paper.pdf_url
+        if url is None:
+            return []
+
+        pdf_bytes = await download(
+            url,
+            max_bytes=self.max_bytes,
+            timeout_seconds=self.timeout_seconds,
+        )
+
+        if extract_pdf_links is _DEFAULT_EXTRACT_PDF_LINKS:
+            all_links, declared_links = await extract_pdf_links_with_declarations(
+                pdf_bytes,
+                timeout_seconds=self.parse_timeout_seconds,
+                max_pages=self.max_pages,
+                max_links=max(limit * 2, 20),
+                max_memory_bytes=self.max_memory_bytes,
+            )
+        else:
+            all_links = await extract_pdf_links(
+                pdf_bytes,
+                timeout_seconds=self.parse_timeout_seconds,
+                max_pages=self.max_pages,
+                max_links=limit,
+                max_memory_bytes=self.max_memory_bytes,
+            )
+            declared_links = []
+        declared_keys = {
+            key for link in declared_links if (key := repository_key(link)) is not None
+        }
+        # Put explicitly declared implementation URLs first so citations cannot crowd them out.
+        ordered_links: list[str] = []
+        seen: set[str] = set()
+        for link in (*declared_links, *all_links):
+            key = repository_key(link) or link.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            ordered_links.append(link)
+            if len(ordered_links) >= limit:
+                break
+
+        results: list[tuple[dict[str, Any], bool]] = []
+        for link in ordered_links:
+            try:
+                repo = await get_github_repository(
+                    self.client,
+                    link,
+                    headers=self.headers,
+                )
+            except httpx.HTTPError:
+                continue
+            if repo is None:
+                continue
+            link_key = repository_key(link)
+            results.append((repo, link_key is not None and link_key in declared_keys))
+        return results
 
 
 async def download(
@@ -358,6 +437,113 @@ async def extract_pdf_links(
     raise PdfParseError(str(payload))
 
 
+_DEFAULT_EXTRACT_PDF_LINKS = extract_pdf_links
+
+
+async def extract_pdf_links_with_declarations(
+    pdf_bytes: bytes,
+    *,
+    timeout_seconds: float = PDF_PARSE_TIMEOUT_SECONDS,
+    max_pages: int = MAX_PDF_PAGES,
+    max_links: int = MAX_PDF_LINKS,
+    max_text_characters: int = MAX_PDF_TEXT_CHARACTERS,
+    max_annotations: int = MAX_PDF_ANNOTATIONS,
+    max_memory_bytes: int = MAX_PDF_PARSE_MEMORY_BYTES,
+) -> tuple[list[str], list[str]]:
+    """在隔离进程中同时提取 PDF 全部 GitHub 链接与正文明确声明的实现链接。"""
+    limits = (
+        timeout_seconds,
+        max_pages,
+        max_links,
+        max_text_characters,
+        max_annotations,
+        max_memory_bytes,
+    )
+    if any(value <= 0 for value in limits):
+        raise ValueError("PDF parsing limits must be positive")
+
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(
+        target=_extract_with_declarations_worker,
+        args=(
+            sender,
+            pdf_bytes,
+            max_pages,
+            max_links,
+            max_text_characters,
+            max_annotations,
+            max_memory_bytes,
+            ceil(timeout_seconds),
+        ),
+        daemon=True,
+    )
+    process.start()
+    sender.close()
+    try:
+        try:
+            status, payload = await asyncio.wait_for(
+                asyncio.to_thread(receiver.recv),
+                timeout=timeout_seconds,
+            )
+        except TimeoutError as exc:
+            raise PdfParseTimeoutError(
+                f"PDF parsing exceeded {timeout_seconds:g} seconds"
+            ) from exc
+        except EOFError as exc:
+            raise PdfParseError(
+                "PDF parser process exited without returning a result"
+            ) from exc
+    finally:
+        receiver.close()
+        if process.is_alive():
+            process.terminate()
+        await asyncio.to_thread(process.join, 1.0)
+        if process.is_alive():
+            process.kill()
+            await asyncio.to_thread(process.join)
+
+    if status == "ok":
+        all_links, declared_links = payload
+        return list(all_links), list(declared_links)
+    if status == "limit":
+        raise PdfResourceLimitError(str(payload))
+    raise PdfParseError(str(payload))
+
+
+def _extract_with_declarations_worker(
+    connection: Connection,
+    pdf_bytes: bytes,
+    max_pages: int,
+    max_links: int,
+    max_text_characters: int,
+    max_annotations: int,
+    max_memory_bytes: int,
+    max_cpu_seconds: int,
+) -> None:
+    """Run PDF extraction + declaration detection inside an isolated child process."""
+    try:
+        _apply_parser_resource_limits(
+            max_memory_bytes=max_memory_bytes,
+            max_cpu_seconds=max_cpu_seconds,
+        )
+        result = extract_links_with_declarations(
+            pdf_bytes,
+            max_pages=max_pages,
+            max_links=max_links,
+            max_text_characters=max_text_characters,
+            max_annotations=max_annotations,
+        )
+        connection.send(("ok", result))
+    except PdfResourceLimitError as exc:
+        connection.send(("limit", str(exc)))
+    except Exception as exc:  # noqa: BLE001
+        connection.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        with suppress(Exception):
+            connection.close()
+
+
 def _extract_worker(
     connection: Connection,
     pdf_bytes: bytes,
@@ -421,6 +607,25 @@ def extract(
     max_annotations: int = MAX_PDF_ANNOTATIONS,
 ) -> list[str]:
     """从PDF文件中提取GitHub链接。"""
+    all_links, _ = extract_links_with_declarations(
+        pdf_bytes,
+        max_pages=max_pages,
+        max_links=max_links,
+        max_text_characters=max_text_characters,
+        max_annotations=max_annotations,
+    )
+    return all_links
+
+
+def extract_links_with_declarations(
+    pdf_bytes: bytes,
+    *,
+    max_pages: int = MAX_PDF_PAGES,
+    max_links: int = MAX_PDF_LINKS,
+    max_text_characters: int = MAX_PDF_TEXT_CHARACTERS,
+    max_annotations: int = MAX_PDF_ANNOTATIONS,
+) -> tuple[list[str], list[str]]:
+    """从PDF文件中同时提取全部GitHub链接与正文明确声明的自身实现链接。"""
     pdf_file = BytesIO(pdf_bytes)
     reader = PdfReader(pdf_file)
 
@@ -431,20 +636,22 @@ def extract(
         )
 
     links: set[str] = set()
+    declared: set[str] = set()
     text_characters = 0
     annotation_count = 0
 
     for page in reader.pages:
-        # 1. 正文里的 URL
+        # 1. 正文里的 URL 及紧邻的实现声明上下文
         text = page.extract_text() or ""
         text_characters += len(text)
         if text_characters > max_text_characters:
             raise PdfResourceLimitError(
                 "PDF extracted text exceeds the configured character limit"
             )
+        declared.update(declared_implementation_links(text))
         links.update(extract_github_links(text))
         if len(links) >= max_links:
-            return sorted(links)[:max_links]
+            return sorted(links)[:max_links], sorted(declared)[:max_links]
 
         # 2. PDF hyperlink annotation
         annotations = page.get("/Annots")
@@ -470,9 +677,9 @@ def extract(
 
             links.update(extract_github_links(uri))
             if len(links) >= max_links:
-                return sorted(links)[:max_links]
+                return sorted(links)[:max_links], sorted(declared)[:max_links]
 
-    return sorted(links)[:max_links]
+    return sorted(links)[:max_links], sorted(declared)[:max_links]
 
 
 def extract_github_links(text: str) -> list[str]:
@@ -502,6 +709,7 @@ async def get_github_repository(
     response = await client.get(
         f"/repos/{owner}/{repo}",
         headers=headers,
+        follow_redirects=True,
     )
 
     if response.status_code == 404:

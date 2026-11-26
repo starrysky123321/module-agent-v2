@@ -47,7 +47,7 @@ def test_completion_worker_resumes_workflow() -> None:
 
     asyncio.run(worker._handle(event))
 
-    workflow_service.resume_code_workflow.assert_awaited_once_with(7, 3)
+    workflow_service.resume_code_workflow.assert_awaited_once_with(7, 3, trace_id=event.trace_id)
 
 
 def test_completion_worker_propagates_resume_failure() -> None:

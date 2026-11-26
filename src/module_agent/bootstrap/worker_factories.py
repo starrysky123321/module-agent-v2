@@ -28,7 +28,8 @@ from module_agent.bootstrap.factories.query_planner import build_literature_quer
 from module_agent.shared.llm.qwen_client import qwen_client_manager
 from module_agent.bootstrap.factories.relevance_scorer import build_paper_relevance_scorer
 from module_agent.bootstrap.factories.method_extractor import build_paper_method_extractor
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from module_agent.bootstrap.workflow_store import workflow_state_store
+from module_agent.workflow.state_store import WorkflowStateStore
 
 from module_agent.code.application.agent import CodeAgent
 from module_agent.code.application.run import CodeRunService
@@ -188,11 +189,9 @@ def build_code_run_service() -> CodeRunService:
 
 
 def build_module_workflow_coordinator(
-    session: AsyncSession,
-    checkpointer: AsyncPostgresSaver,
+    state_store: WorkflowStateStore = workflow_state_store,
 ) -> ModuleWorkflowCoordinator:
     """构建并返回目标对象。"""
-    # The caller's session is not kept checked out while graph nodes run.
     run_service = LiteratureRunService(TransactionalLiteratureRunRepository(async_session_factory))
     selection_service = PaperSelectionService(
         literature_run_repository=run_service.repository,
@@ -211,7 +210,7 @@ def build_module_workflow_coordinator(
         TransactionalModuleWorkflowRunRepository(async_session_factory),
         default_timeout_seconds=app_settings.workflow_timeout_seconds,
     )
-    graph = ModuleBuildWorkflow(
+    engine = ModuleBuildWorkflow(
         literature_dispatcher=dispatcher,
         code_agent=code_agent,
         code_input_loader=SelectedPaperCodeInputLoader(
@@ -250,9 +249,9 @@ def build_module_workflow_coordinator(
                 async_session_factory
             ),
         ),
-        checkpointer=checkpointer,
-    ).build()
-    workflow_service = ModuleWorkflowService(graph, lifecycle_service)
+        state_store=state_store,
+    )
+    workflow_service = ModuleWorkflowService(engine, lifecycle_service)
 
     return ModuleWorkflowCoordinator(
         workflow_service=workflow_service,

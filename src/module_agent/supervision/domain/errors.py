@@ -2,7 +2,7 @@
 
 
 class WorkflowStateValidationError(ValueError):
-    """Workflow checkpoint or state fields are inconsistent."""
+    """Workflow state fields are inconsistent."""
 
 
 class WorkflowConfigurationError(RuntimeError):

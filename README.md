@@ -30,8 +30,9 @@ flowchart LR
     V --> S[Supervisor 汇总结果]
 ```
 
-工作流由 LangGraph 驱动。论文检索和代码处理通过 RabbitMQ 放到独立 worker 中运行，
-执行状态保存在 PostgreSQL。即使 API 或 worker 重启，任务也可以从 checkpoint 继续。
+工作流由纯 Python 状态机驱动（v2 已移除 LangGraph 依赖，见 [V1_VS_V2_ARCHITECTURE.md](V1_VS_V2_ARCHITECTURE.md)）。
+论文检索和代码处理通过 RabbitMQ 放到独立 worker 中运行，执行状态保存在 PostgreSQL
+`module_workflow_states`（JSONB + advisory lock）。即使 API 或 worker 重启，任务也可以幂等恢复。
 
 ## 四个 Agent 分别做什么
 
@@ -43,7 +44,7 @@ flowchart LR
 | Supervisor Agent | 校验工作流状态，决定下一步、等待、重试或结束 |
 
 Agent 之间不直接传递数据库对象或 HTTP 对象，而是通过 Pydantic 领域模型和
-LangGraph 状态交换数据。这样每个 Agent 都可以独立测试和替换实现。
+持久化工作流状态交换数据。这样每个 Agent 都可以独立测试和替换实现。
 
 ## 体验真实训练
 
@@ -91,8 +92,9 @@ MNIST 与依赖镜像，再在断网容器中训练和独立评估；首次准�
 ### 验证与工作流
 
 - 默认只进行静态检查，不自动执行第三方代码；
-- 可显式启用受 CPU、内存、网络和超时限制的 Docker 沙箱；
-- 在论文选择和异步任务处暂停，并从原 LangGraph checkpoint 恢复；
+- 可显式启用受 CPU、内存、网络和超时限制的 Docker 沙箱及冻结验收测试的有界自愈闭环；
+- 在论文选择和异步任务处暂停，并从 PostgreSQL 持久化状态机幂等恢复；
+- 提供零中间件轻量 MCP Server（`uv run python -m module_agent.cli.run_mcp_server`）供 IDE 编码 Agent 直接调用；
 - 保存 LiteratureRun、CodeRun、ValidationRun 和总工作流生命周期；
 - 支持超时、取消、有限重试和死信恢复；
 - 提供 Prometheus 指标、Grafana 面板和 Alertmanager 告警。
@@ -109,7 +111,8 @@ src/module_agent/
 ├── validation/       静态检查和受控沙箱验证
 ├── experiments/      显式授权的实验计划、隔离执行和结果收集
 ├── supervision/      Supervisor 决策与观察记录
-├── workflow/         LangGraph 总流程、暂停和恢复
+├── workflow/         纯 Python + PG 状态机、暂停、幂等恢复与沙箱自愈
+├── mcp/              零中间件 stdio MCP Server（科研工具直连 IDE）
 ├── venue_catalog/    会议期刊及 CCF/ICORE 评级
 ├── bootstrap/        依赖注入和对象组装
 ├── shared/           数据库、消息、缓存和外部客户端
@@ -120,7 +123,7 @@ src/module_agent/
 主要技术：
 
 - FastAPI、Pydantic v2、SQLAlchemy 2、Alembic
-- LangGraph、Qwen、可选 Jev 策略
+- 纯 Python 状态机、内层双有界 Agent Harness、MCP、Qwen、可选 Jev 策略
 - PostgreSQL、RabbitMQ、Redis
 - GitHub REST API、OpenAlex、Semantic Scholar
 - Docker、Prometheus、Grafana、Alertmanager

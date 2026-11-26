@@ -71,7 +71,7 @@ class LiteratureWorker:
 
         if already_completed:
             if job.resume_workflow:
-                await self.completion_publisher.publish(job.run_id)
+                await self._publish_completion(job)
             return
 
         async with self.session_factory() as session:
@@ -84,8 +84,14 @@ class LiteratureWorker:
                         pass  # 在事务内提交 cancelled，取消消息也可以安全确认。
 
         if job.resume_workflow:
-            await self.completion_publisher.publish(job.run_id)
+            await self._publish_completion(job)
 
+
+    async def _publish_completion(self, job: LiteratureJob) -> None:
+        if job.message_id is None:
+            await self.completion_publisher.publish(job.run_id)
+        else:
+            await self.completion_publisher.publish(job.run_id, job_message_id=job.message_id)
 
     @staticmethod
     async def _claim_message(session: AsyncSession, job: LiteratureJob) -> bool:

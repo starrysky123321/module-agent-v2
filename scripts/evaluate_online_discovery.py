@@ -12,6 +12,7 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, TypeAdapter
 
+from module_agent.code.application.harness import BoundedRepositoryEvidenceHarness
 from module_agent.code.application.scoring import RepositoryScoringService
 from module_agent.code.domain.ports import RepositorySearcher
 from module_agent.code.domain.request import AuthorName, CodePaperInput, NonEmptyText
@@ -81,15 +82,18 @@ async def evaluate(
     k: int,
     threshold: float,
     search_limit: int,
+    evidence_harness: BoundedRepositoryEvidenceHarness | None = None,
+    github_authenticated: bool | None = None,
 ) -> dict[str, object]:
     started_at = datetime.now(UTC).isoformat()
     cases = []
     latencies = []
-    hits = correct = recommendations = abstentions = errors = 0
+    hits = correct = recommendations = abstentions = errors = harness_steps_total = 0
     for paper_id, row in enumerate(papers, start=1):
         paper = row.as_search_input(paper_id)
         expected = row.expected_repository.casefold() if row.expected_repository else None
         error = None
+        harness_steps = 0
         start = perf_counter()
         try:
             candidates = await searcher.search(paper, limit=search_limit)
@@ -98,6 +102,16 @@ async def evaluate(
             errors += 1
             candidates = []
         scored = scorer.score_many(paper, candidates)
+        if evidence_harness is not None and error is None:
+            scored, trace = await evidence_harness.run(
+                paper,
+                scored,
+                scorer,
+                threshold,
+                search_limit=search_limit,
+            )
+            harness_steps = len(trace)
+            harness_steps_total += harness_steps
         latency_ms = (perf_counter() - start) * 1000
         latencies.append(latency_ms)
         top_k = scored[:k]
@@ -115,6 +129,7 @@ async def evaluate(
                 "title": row.title,
                 "expected_repository": row.expected_repository,
                 "recommended_repository": recommended.full_name if recommended else None,
+                "harness_steps": harness_steps,
                 "ranked_candidates": [
                     {
                         "repository": candidate.full_name,
@@ -133,6 +148,9 @@ async def evaluate(
     return {
         "mode": "online",
         "started_at": started_at,
+        "github_authenticated": github_authenticated,
+        "evidence_harness_enabled": evidence_harness is not None,
+        "harness_steps_total": harness_steps_total,
         "k": k,
         "confidence_threshold": threshold,
         "search_limit": search_limit,
@@ -151,13 +169,19 @@ async def evaluate(
     }
 
 
-async def _evaluate_online(papers: list[HoldoutPaper], k: int) -> dict[str, object]:
+async def _evaluate_online(
+    papers: list[HoldoutPaper],
+    k: int,
+    *,
+    use_harness: bool = True,
+) -> dict[str, object]:
     from module_agent.code.adapters.github import GitHubRepositorySearcher
     from module_agent.shared.config import app_settings
 
     async with httpx.AsyncClient(
         base_url=app_settings.github_api_url,
         timeout=app_settings.github_timeout_seconds,
+        follow_redirects=True,
     ) as client:
         searcher = GitHubRepositorySearcher(
             client,
@@ -170,6 +194,7 @@ async def _evaluate_online(papers: list[HoldoutPaper], k: int) -> dict[str, obje
             pdf_parse_memory_bytes=app_settings.code_pdf_parse_memory_bytes,
             landing_page_max_bytes=app_settings.code_landing_page_max_bytes,
         )
+        harness = BoundedRepositoryEvidenceHarness(searcher) if use_harness else None
         return await evaluate(
             papers,
             searcher,
@@ -177,6 +202,8 @@ async def _evaluate_online(papers: list[HoldoutPaper], k: int) -> dict[str, obje
             k=k,
             threshold=app_settings.code_repository_confidence_threshold,
             search_limit=app_settings.code_repository_search_limit,
+            evidence_harness=harness,
+            github_authenticated=bool(app_settings.github_token.strip()),
         )
 
 
@@ -195,6 +222,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--offline-validate", action="store_true", help="Validate the full dataset without network I/O"
     )
+    parser.add_argument(
+        "--no-harness", action="store_true", help="Disable v2 BoundedRepositoryEvidenceHarness for baseline comparison"
+    )
     args = parser.parse_args(argv)
     try:
         papers = load_holdout(args.dataset)
@@ -210,7 +240,13 @@ def main(argv: list[str] | None = None) -> None:
             "negative_cases": len(papers) - positives,
         }
     else:
-        result = asyncio.run(_evaluate_online(papers[:args.limit], args.k))
+        result = asyncio.run(
+            _evaluate_online(
+                papers[:args.limit],
+                args.k,
+                use_harness=not args.no_harness,
+            )
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

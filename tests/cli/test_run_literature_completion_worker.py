@@ -12,9 +12,6 @@ def test_completion_worker_closes_all_process_resources(
     monkeypatch: pytest.MonkeyPatch,
     worker_error: RuntimeError | None,
 ) -> None:
-    checkpointer = object()
-    start_checkpointer = AsyncMock(return_value=checkpointer)
-    close_checkpointer = AsyncMock()
     close_rabbitmq = AsyncMock()
     close_github = AsyncMock()
     close_qwen = AsyncMock()
@@ -23,16 +20,7 @@ def test_completion_worker_closes_all_process_resources(
     consumer = MagicMock(run=run)
     consumer_class = MagicMock(return_value=consumer)
 
-    monkeypatch.setattr(
-        worker_cli.postgres_checkpointer_manager,
-        "start",
-        start_checkpointer,
-    )
-    monkeypatch.setattr(
-        worker_cli.postgres_checkpointer_manager,
-        "close",
-        close_checkpointer,
-    )
+    monkeypatch.setattr(worker_cli, "build_module_workflow_coordinator", MagicMock())
     monkeypatch.setattr(
         worker_cli.rabbitmq_connection_manager,
         "close",
@@ -65,13 +53,11 @@ def test_completion_worker_closes_all_process_resources(
         with pytest.raises(RuntimeError, match="worker failed"):
             asyncio.run(worker_cli.run_worker())
 
-    start_checkpointer.assert_awaited_once_with()
     consumer_class.assert_called_once_with(
         worker_cli.rabbitmq_connection_manager
     )
     run.assert_awaited_once()
     assert callable(run.await_args.args[0])
-    close_checkpointer.assert_awaited_once_with()
     close_rabbitmq.assert_awaited_once_with()
     close_github.assert_awaited_once_with()
     close_qwen.assert_awaited_once_with()

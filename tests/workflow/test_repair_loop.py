@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from langgraph.checkpoint.memory import InMemorySaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore, WorkflowSnapshot
 from pydantic import ValidationError
 
 from module_agent.code.adapters.reproduction import LocalReproductionBuilder
@@ -401,11 +401,10 @@ def test_repair_rounds_persist_and_checkpoint_latest_validation_run(
             code_input_loader=AsyncMock(spec=SelectedPaperCodeInputLoader),
             validation_agent=validation_agent,
             validation_run_service=ValidationRunService(validation_agent, repository),
-            checkpointer=InMemorySaver(),
+            state_store=InMemoryWorkflowStateStore(),
             repair_loop=repair_loop,
-        ).build()
+        )
         trace_id = uuid4()
-        config = {"configurable": {"thread_id": "persist-repair-runs"}}
         state = {
             "literature_run_id": 1,
             "trace_id": str(trace_id),
@@ -418,8 +417,9 @@ def test_repair_rounds_persist_and_checkpoint_latest_validation_run(
                 mode=ValidationMode.SANDBOX, max_repair_rounds=2
             ).model_dump(mode="json"),
         }
-        result = await graph.ainvoke(state, config)
-        checkpoint = (await graph.aget_state(config)).values
+        async with graph.state_store.lock(1) as writer:
+            result = (await graph.drive(writer, WorkflowSnapshot(state))).state
+        checkpoint = (await graph.state_store.load(1)).state
         assert list(runs) == [1, 2, 3]
         assert all(run.trace_id == trace_id for run in runs.values())
         assert [run.reports[0].status for run in runs.values()] == [
@@ -434,10 +434,10 @@ def test_repair_rounds_persist_and_checkpoint_latest_validation_run(
             report.model_dump(mode="json") for report in runs[3].reports
         ]
 
-        retry = await graph.ainvoke(
-            {**state, "attempts": {"validation": 1}},
-            {"configurable": {"thread_id": "retry-repair-validation"}},
-        )
+        async with graph.state_store.lock(1) as writer:
+            retry = (await graph.drive(
+                writer, WorkflowSnapshot({**state, "attempts": {"validation": 1}}),
+            )).state
         assert list(runs) == [1, 2, 3, 4]
         assert retry["attempts"] == {"validation": 2}
         assert retry["validation_run_id"] == runs[4].id

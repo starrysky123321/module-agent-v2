@@ -5,7 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from langgraph.checkpoint.memory import InMemorySaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore, WorkflowNode
 
 from module_agent.shared.exceptions import (
     LiteratureRunNotFoundError,
@@ -22,7 +22,6 @@ from module_agent.workflow.domain import (
 from module_agent.literature.application.run import LiteratureRunService
 from module_agent.literature.application.dispatch import LiteratureRunDispatcher
 from module_agent.workflow.service import ModuleWorkflowService
-from module_agent.workflow.state import workflow_config
 from module_agent.literature.application.selection import PaperSelectionService
 from module_agent.workflow.coordinator import (
     ModuleWorkflowCoordinator,
@@ -103,7 +102,11 @@ def test_coordinator_resumes_completed_literature_workflow() -> None:
     workflow_service = AsyncMock(spec=ModuleWorkflowService)
     selection_service = AsyncMock(spec=PaperSelectionService)
     prompt = PaperSelectionInterrupt(literature_run_id=7)
-    workflow_service.resume_literature_workflow.return_value = prompt
+    async def resume(run_id, *, job_message_id, require_completed):
+        await require_completed()
+        return prompt
+
+    workflow_service.resume_literature_workflow.side_effect = resume
     coordinator = ModuleWorkflowCoordinator(
         workflow_service, run_service, selection_service
     )
@@ -114,7 +117,7 @@ def test_coordinator_resumes_completed_literature_workflow() -> None:
 
     assert result == prompt
     run_service.get_run.assert_awaited_once_with(7)
-    workflow_service.resume_literature_workflow.assert_awaited_once_with(7)
+    assert workflow_service.resume_literature_workflow.await_args.args == (7,)
 
 
 def test_coordinator_rejects_resume_before_literature_is_completed() -> None:
@@ -128,10 +131,15 @@ def test_coordinator_rejects_resume_before_literature_is_completed() -> None:
         workflow_service, run_service, selection_service
     )
 
+    async def resume(run_id, *, job_message_id, require_completed):
+        await require_completed()
+
+    workflow_service.resume_literature_workflow.side_effect = resume
+
     with pytest.raises(LiteratureRunStateError, match="resume literature workflow"):
         asyncio.run(coordinator.resume_after_literature_completion(7))
 
-    workflow_service.resume_literature_workflow.assert_not_awaited()
+    run_service.get_run.assert_awaited_once_with(7)
 
 
 def test_coordinator_starts_selection_for_completed_run() -> None:
@@ -226,6 +234,7 @@ def test_coordinator_does_not_resume_when_selection_cannot_be_saved() -> None:
         workflow_service, run_service, selection_service
     )
     request = PaperSelectionRequest(selected_paper_ids=[51])
+    selection_service.get_selection.return_value = None
 
     with pytest.raises(PaperSelectionAlreadyExistsError):
         asyncio.run(coordinator.confirm_paper_selection(7, request))
@@ -264,8 +273,8 @@ def test_coordinator_runs_complete_pause_and_resume_cycle() -> None:
         validation_agent=build_validation_agent(
             workspace_root=Path.cwd()
         ),
-        checkpointer=InMemorySaver(),
-    ).build()
+        state_store=InMemoryWorkflowStateStore(),
+    )
     workflow_service = ModuleWorkflowService(graph)
     run_service = AsyncMock(spec=LiteratureRunService)
     run_service.get_run.return_value = SimpleNamespace(
@@ -289,19 +298,19 @@ def test_coordinator_runs_complete_pause_and_resume_cycle() -> None:
     async def run_cycle() -> tuple[PaperSelectionInterrupt, PaperSelection, Any]:
         prompt = await coordinator.start_paper_selection(7)
         selection = await coordinator.confirm_paper_selection(7, request)
-        snapshot = await graph.aget_state(workflow_config(7))
+        snapshot = await graph.state_store.load(7)
         return prompt, selection, snapshot
 
     prompt, selection, snapshot = asyncio.run(run_cycle())
 
     assert prompt.literature_run_id == 7
     assert selection == saved
-    assert snapshot.interrupts == ()
-    assert snapshot.values["selected_paper_ids"] == [51, 42]
-    assert snapshot.values["code_requirements"] == "Use PyTorch"
-    assert snapshot.values["status"] == "completed"
-    assert snapshot.values["next_step"] == "finish"
+    assert snapshot.node is WorkflowNode.FINISH
+    assert snapshot.state["selected_paper_ids"] == [51, 42]
+    assert snapshot.state["code_requirements"] == "Use PyTorch"
+    assert snapshot.state["status"] == "completed"
+    assert snapshot.state["next_step"] == "finish"
     assert [
         artifact["paper_id"]
-        for artifact in snapshot.values["code_artifacts"]
+        for artifact in snapshot.state["code_artifacts"]
     ] == [51, 42]

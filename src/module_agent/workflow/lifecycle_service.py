@@ -72,6 +72,15 @@ class ModuleWorkflowLifecycleService:
     ) -> ModuleWorkflowRun:
         """更新工作流生命周期状态。"""
         run = await self.get(literature_run_id)
+        return await self._transition(run, status, error=error)
+
+    async def _transition(
+        self,
+        run: ModuleWorkflowRun,
+        status: ModuleWorkflowRunStatus,
+        *,
+        error: str | None,
+    ) -> ModuleWorkflowRun:
         if run.status in _TERMINAL_STATUSES:
             return run
         if run.status is status and run.error == error:
@@ -112,24 +121,21 @@ class ModuleWorkflowLifecycleService:
     async def cancel(self, literature_run_id: int) -> ModuleWorkflowRun:
         """取消当前流程。"""
         run = await self.get(literature_run_id)
-        if run.status in _TERMINAL_STATUSES:
-            if run.status is ModuleWorkflowRunStatus.CANCELLED:
-                return run
-            raise WorkflowControlError(
-                literature_run_id,
-                f"cannot cancel workflow in {run.status.value} state",
-            )
-        now = datetime.now(timezone.utc)
-        cancelled = ModuleWorkflowRun.model_validate(
-            {
-                **run.model_dump(),
+        while run.status not in _TERMINAL_STATUSES:
+            now = datetime.now(timezone.utc)
+            cancelled = run.model_copy(update={
                 "status": ModuleWorkflowRunStatus.CANCELLED,
                 "cancellation_requested_at": now,
                 "finished_at": now,
                 "selection_wait_started_at": None,
-            }
+            })
+            run = await self.repository.save(cancelled)
+        if run.status is ModuleWorkflowRunStatus.CANCELLED:
+            return run
+        raise WorkflowControlError(
+            literature_run_id,
+            f"cannot cancel workflow in {run.status.value} state",
         )
-        return await self.repository.save(cancelled)
 
     async def check_control(
         self,
@@ -137,28 +143,22 @@ class ModuleWorkflowLifecycleService:
     ) -> WorkflowControlStatus:
         """执行对应检查。"""
         run = await self.get(literature_run_id)
-        if run.status is ModuleWorkflowRunStatus.CANCELLED:
-            return WorkflowControlStatus.CANCELLED
-        if run.status is ModuleWorkflowRunStatus.TIMED_OUT:
-            return WorkflowControlStatus.TIMED_OUT
-        if run.status in {
-            ModuleWorkflowRunStatus.COMPLETED,
-            ModuleWorkflowRunStatus.FAILED,
-        }:
-            return WorkflowControlStatus.ACTIVE
-        if run.status is ModuleWorkflowRunStatus.WAITING_FOR_SELECTION:
-            pause_started = run.selection_wait_started_at or run.updated_at
-            if pause_started is not None and pause_started < run.deadline_at:
+        while True:
+            if run.status is ModuleWorkflowRunStatus.CANCELLED:
+                return WorkflowControlStatus.CANCELLED
+            if run.status is ModuleWorkflowRunStatus.TIMED_OUT:
+                return WorkflowControlStatus.TIMED_OUT
+            if run.status in {ModuleWorkflowRunStatus.COMPLETED, ModuleWorkflowRunStatus.FAILED}:
                 return WorkflowControlStatus.ACTIVE
-
-        if datetime.now(timezone.utc) >= run.deadline_at:
-            await self.set_status(
-                literature_run_id,
-                ModuleWorkflowRunStatus.TIMED_OUT,
-                error="Workflow deadline exceeded",
+            if run.status is ModuleWorkflowRunStatus.WAITING_FOR_SELECTION:
+                pause_started = run.selection_wait_started_at or run.updated_at
+                if pause_started is not None and pause_started < run.deadline_at:
+                    return WorkflowControlStatus.ACTIVE
+            if datetime.now(timezone.utc) < run.deadline_at:
+                return WorkflowControlStatus.ACTIVE
+            run = await self._transition(
+                run, ModuleWorkflowRunStatus.TIMED_OUT, error="Workflow deadline exceeded",
             )
-            return WorkflowControlStatus.TIMED_OUT
-        return WorkflowControlStatus.ACTIVE
 
     async def resume_timed_out(
         self,
@@ -201,7 +201,10 @@ class ModuleWorkflowLifecycleService:
                 "error": None,
             }
         )
-        return await self.repository.save(resumed)
+        result = await self.repository.save(resumed)
+        if result.status is not status:
+            raise WorkflowControlError(literature_run_id, "workflow changed while resuming")
+        return result
 
 
 _TERMINAL_STATUSES = frozenset(

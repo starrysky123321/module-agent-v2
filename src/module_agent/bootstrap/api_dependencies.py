@@ -56,11 +56,8 @@ from module_agent.literature.domain.method import PaperMethodExtractor
 from module_agent.literature.adapters.database.repositories.selection import SqlAlchemyPaperSelectionRepository
 from module_agent.literature.application.selection import PaperSelectionService
 from module_agent.literature.domain.repositories.selection import PaperSelectionRepository
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-
-from module_agent.shared.checkpoint.postgres import (
-    postgres_checkpointer_manager,
-)
+from module_agent.bootstrap.workflow_store import workflow_state_store
+from module_agent.workflow.state_store import WorkflowStateStore
 from module_agent.code.application.agent import CodeAgent
 from module_agent.code.application.run import CodeRunService
 from module_agent.code.adapters.database.repositories.run import (
@@ -72,7 +69,6 @@ from module_agent.validation.adapters.database.repositories.run import (
     TransactionalValidationRunRepository,
 )
 from module_agent.supervision.application.agent import SupervisorAgent
-from langgraph.graph.state import CompiledStateGraph
 from module_agent.workflow.graph import ModuleBuildWorkflow
 from module_agent.workflow.service import ModuleWorkflowService
 from module_agent.workflow.deletion import TaskDeletionService
@@ -280,22 +276,16 @@ def get_paper_selection_service(
     )
     
     
-def get_langgraph_checkpointer() -> AsyncPostgresSaver:
-    """获取对应记录。"""
-    return postgres_checkpointer_manager.get_checkpointer()
+def get_workflow_state_store() -> WorkflowStateStore:
+    return workflow_state_store
 
 
 def get_task_deletion_service() -> TaskDeletionService:
     """Keep deletion independent from expensive agent/model construction."""
-    async def delete_checkpoint(thread_id: str) -> None:
-        await postgres_checkpointer_manager.run_with_recovery(
-            lambda saver: saver.adelete_thread(thread_id)
-        )
-
     return TaskDeletionService(
-        SqlAlchemyTaskDeletionRepository(async_session_factory), delete_checkpoint
+        SqlAlchemyTaskDeletionRepository(async_session_factory),
+        workflow_state_store,
     )
-
 
 
 def get_code_agent() -> CodeAgent:
@@ -496,7 +486,7 @@ def get_workflow_code_input_loader() -> SelectedPaperCodeInputLoader:
     )
 
 
-def get_module_build_graph(
+def get_module_build_workflow(
     literature_dispatcher: Annotated[
         LiteratureRunDispatcher,
         Depends(get_workflow_literature_run_dispatcher),
@@ -513,9 +503,9 @@ def get_module_build_graph(
         SupervisorAgent,
         Depends(get_supervisor_agent),
     ],
-    checkpointer: Annotated[
-        AsyncPostgresSaver,
-        Depends(get_langgraph_checkpointer),
+    state_store: Annotated[
+        WorkflowStateStore,
+        Depends(get_workflow_state_store),
     ],
     code_input_loader: Annotated[
         SelectedPaperCodeInputLoader,
@@ -542,15 +532,15 @@ def get_module_build_graph(
         Depends(get_code_job_queue),
     ],
 
-) -> CompiledStateGraph:
+) -> ModuleBuildWorkflow:
     
     """获取对应记录。"""
-    workflow = ModuleBuildWorkflow(
+    return ModuleBuildWorkflow(
         literature_dispatcher=literature_dispatcher,
         code_agent=code_agent,
         validation_agent=validation_agent,
         supervisor_agent=supervisor_agent,
-        checkpointer=checkpointer,
+        state_store=state_store,
         code_input_loader=code_input_loader,
         code_run_service=code_run_service,
         validation_run_service=validation_run_service,
@@ -558,12 +548,11 @@ def get_module_build_graph(
         node_execution_recorder=node_execution_repository,
         code_job_queue=code_job_queue,
     )
-    return workflow.build()
 
 def get_module_workflow_service(
-    graph: Annotated[
-        CompiledStateGraph,
-        Depends(get_module_build_graph),
+    engine: Annotated[
+        ModuleBuildWorkflow,
+        Depends(get_module_build_workflow),
     ],
     lifecycle_service: Annotated[
         ModuleWorkflowLifecycleService,
@@ -571,7 +560,7 @@ def get_module_workflow_service(
     ],
 ) -> ModuleWorkflowService:
     """获取对应记录。"""
-    return ModuleWorkflowService(graph, lifecycle_service)
+    return ModuleWorkflowService(engine, lifecycle_service)
 
 
 

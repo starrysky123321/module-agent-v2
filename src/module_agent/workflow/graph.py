@@ -1,12 +1,13 @@
-import inspect
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from functools import partial
 from time import perf_counter
-from typing import Any, Literal, cast
+from typing import cast
 
 from module_agent.code.application.agent import CodeAgent
 from module_agent.code.application.run import CodeRunService
 from module_agent.code.domain.jobs import CodeJobQueue, ComputeTarget
-from module_agent.code.domain.run import CodeRunStatus
+from module_agent.code.domain.run import CodeRun, CodeRunStatus
 from module_agent.literature.application.dispatch import (
     LiteratureRunDispatcher,
 )
@@ -27,23 +28,15 @@ from module_agent.code.domain.ports import (
 from module_agent.code.domain.request import CodeAgentRequest, CodePaperInput
 from module_agent.workflow.repair import ValidationRepairLoop
 
-from langgraph.types import interrupt
-from langgraph.errors import GraphInterrupt
-from langchain_core.runnables import RunnableLambda
 
 from module_agent.workflow.domain import (
     LiteratureCompletionSignal,
-    LiteratureWaitInterrupt,
     CodeCompletionSignal,
-    CodeWaitInterrupt,
     ModuleGraphState,
-    PaperSelectionInterrupt,
     PaperSelectionRequest,
     SupervisorStep,
     WorkflowStatus,
 )
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.state import CompiledStateGraph
 
 from module_agent.code.domain.artifact import CodeArtifact
 from module_agent.workflow.code_input import SelectedPaperCodeInputLoader
@@ -71,28 +64,27 @@ from module_agent.workflow.observation import (
 from module_agent.shared.logging import logger
 
 
-SupervisorRoute = Literal[
-    "literature_dispatch",
-    "literature_wait",
-    "paper_selection",
-    "code",
-    "code_wait",
-    "validation",
-    "finish",
-]
-
+from module_agent.workflow.state import validate_run_id
+from module_agent.workflow.state_store import (
+    WAIT_NODES,
+    WorkflowNode,
+    WorkflowSnapshot,
+    WorkflowStateStore,
+    WorkflowStateWriter,
+)
 
 
 class ModuleBuildWorkflow:
-    """封装 ModuleBuildWorkflow 相关的数据和行为。"""
+    """Drive the Supervisor and agent nodes using a durable workflow cursor."""
     def __init__(
         self,
         literature_dispatcher: LiteratureRunDispatcher,
         code_agent: CodeAgent,
         validation_agent: ValidationAgent,
         code_input_loader: SelectedPaperCodeInputLoader,
+        *,
+        state_store: WorkflowStateStore,
         supervisor_agent: SupervisorAgent | None = None,
-        checkpointer: Any | None = None,
         failure_classifier: WorkflowFailureClassifier | None = None,
         code_run_service: CodeRunService | None = None,
         validation_run_service: ValidationRunService | None = None,
@@ -108,7 +100,7 @@ class ModuleBuildWorkflow:
         self.code_agent = code_agent
         self.validation_agent = validation_agent
         self.supervisor_agent = supervisor_agent or SupervisorAgent()
-        self.checkpointer = checkpointer
+        self.state_store = state_store
         self.code_input_loader = code_input_loader
         self.failure_classifier = (
             failure_classifier or WorkflowFailureClassifier()
@@ -146,116 +138,111 @@ class ModuleBuildWorkflow:
 
 
 
-    def build(self) -> CompiledStateGraph:
-        """创建并编译 Module Agent 的 LangGraph。"""
-        builder = StateGraph(ModuleGraphState)
-        
-        if self.checkpointer is None:
-            raise ValueError("checkpointer must be provided")
-        
-        builder.add_node(
-            "literature_wait",
-            self._instrument_node(
-                "literature_wait",
-                self._literature_wait_node,
-            ),
-        )
-        builder.add_node(
-            "paper_selection",
-            self._instrument_node(
-                "paper_selection",
-                self._paper_selection_node,
-            ),
-        )
-        builder.add_node(
-            "code",
-            self._instrument_node("code", self._code_node),
-        )
-        builder.add_node(
-            "code_wait",
-            self._instrument_node("code_wait", self._code_wait_node),
-        )
-        builder.add_node(
-            "validation",
-            self._instrument_node(
-                "validation",
-                self._validation_node,
-            ),
-        )
-        builder.add_node(
-            "supervisor",
-            self._instrument_node(
-                "supervisor",
-                self._supervisor_node,
-            ),
-        )
-        
-        builder.add_node(
-            "literature_dispatch",
-            self._instrument_node(
-                "literature_dispatch",
-                self._literature_dispatch_node,
-            ),
-        )
-                
-        builder.add_edge(START, "supervisor")
-
-        builder.add_conditional_edges(
-            "supervisor",
-            self._route_supervisor,
-            {
-                "literature_dispatch": "literature_dispatch",
-                "literature_wait": "literature_wait",
-                "paper_selection": "paper_selection",
-                "code": "code",
-                "code_wait": "code_wait",
-                "validation": "validation",
-                "finish": END,
-            },
-        )
-
-        builder.add_edge("literature_dispatch", "supervisor")
-        builder.add_edge("literature_wait", "supervisor")
-        builder.add_edge("paper_selection", "supervisor")
-        builder.add_edge("code", "supervisor")
-        builder.add_edge("code_wait", "supervisor")
-        builder.add_edge("validation", "supervisor")
-        
-        return builder.compile(checkpointer=self.checkpointer)
-
-    def _instrument_node(
+    async def drive(
         self,
-        name: str,
-        function: Callable[[ModuleGraphState], Any],
-    ) -> RunnableLambda:
-        async def observed(state: ModuleGraphState) -> dict[str, Any]:
-            started = perf_counter()
-            try:
-                result = function(state)
-                if inspect.isawaitable(result):
-                    result = await result
-            except GraphInterrupt:
+        writer: WorkflowStateWriter,
+        snapshot: WorkflowSnapshot,
+    ) -> WorkflowSnapshot:
+        """Run each durable transition until the next external wait or finish."""
+        nodes = {
+            WorkflowNode.SUPERVISOR: self._supervisor_node,
+            WorkflowNode.LITERATURE_DISPATCH: self._literature_dispatch_node,
+            WorkflowNode.CODE: self._code_node,
+            WorkflowNode.VALIDATION: self._validation_node,
+        }
+        for _ in range(100):
+            node = snapshot.node
+            if node in WAIT_NODES or node is WorkflowNode.FINISH:
+                return snapshot
+            state = snapshot.state
+            output = await self._observe_node(node, state, partial(nodes[node], state))
+            assert output is not None
+            updated = state.copy()
+            updated.update(output)
+            next_node = (
+                self._route_supervisor(updated)
+                if node is WorkflowNode.SUPERVISOR
+                else WorkflowNode.SUPERVISOR
+            )
+            snapshot = replace(snapshot, state=updated, node=next_node)
+            await writer.save(snapshot)
+            if next_node in WAIT_NODES:
                 await self._record_node_execution(
-                    name=name,
-                    state=state,
+                    name=next_node,
+                    state=updated,
                     output=None,
                     status=WorkflowNodeExecutionStatus.INTERRUPTED,
-                    duration_ms=(perf_counter() - started) * 1000,
+                    duration_ms=0.0,
                 )
-                raise
-            except Exception as exc:
-                await self._record_node_execution(
-                    name=name,
-                    state=state,
-                    output=None,
-                    status=WorkflowNodeExecutionStatus.FAILED,
-                    duration_ms=(perf_counter() - started) * 1000,
-                    error=(str(exc).strip() or type(exc).__name__)[:1000],
-                )
-                raise
+        raise RuntimeError("Workflow exceeded its transition limit")
 
-            if not isinstance(result, dict):
-                raise TypeError(f"Workflow node {name} returned a non-dict")
+    async def accept(
+        self,
+        writer: WorkflowStateWriter,
+        snapshot: WorkflowSnapshot,
+        signal: LiteratureCompletionSignal | PaperSelectionRequest | CodeCompletionSignal,
+    ) -> WorkflowSnapshot:
+        """Apply the wait's input and commit its consumption before agent I/O."""
+        node = snapshot.node
+        state = snapshot.state
+
+        async def transition() -> ModuleGraphState | None:
+            if node is WorkflowNode.LITERATURE_WAIT and isinstance(signal, LiteratureCompletionSignal):
+                output = self._literature_wait_node(state, signal)
+            elif node is WorkflowNode.PAPER_SELECTION and isinstance(signal, PaperSelectionRequest):
+                output = self._paper_selection_node(state, signal)
+            elif node is WorkflowNode.CODE_WAIT and isinstance(signal, CodeCompletionSignal):
+                output = await self._code_wait_node(state, signal)
+            else:
+                raise ValueError(f"Unexpected input at workflow node {node}")
+
+            # A saved CodeRun or selection can finish loading after a concurrent stop.
+            if output is not None and self.lifecycle_service is not None:
+                run_id = state.get("literature_run_id")
+                assert run_id is not None
+                control = await self.lifecycle_service.check_control(run_id)
+                if control is not WorkflowControlStatus.ACTIVE:
+                    return None
+            return output
+
+        output = await self._observe_node(node, state, transition)
+        if output is None:
+            return snapshot
+        updated = state.copy()
+        updated.update(output)
+        snapshot = replace(
+            snapshot,
+            state=updated,
+            node=WorkflowNode.SUPERVISOR,
+            accepted_code_run_id=(
+                signal.code_run_id if isinstance(signal, CodeCompletionSignal)
+                else snapshot.accepted_code_run_id
+            ),
+        )
+        await writer.save(snapshot)
+        return await self.drive(writer, snapshot)
+
+    async def _observe_node(
+        self,
+        name: WorkflowNode,
+        state: ModuleGraphState,
+        function: Callable[[], Awaitable[ModuleGraphState | None]],
+    ) -> ModuleGraphState | None:
+        started = perf_counter()
+        try:
+            result = await function()
+        except Exception as exc:
+            await self._record_node_execution(
+                name=name,
+                state=state,
+                output=None,
+                status=WorkflowNodeExecutionStatus.FAILED,
+                duration_ms=(perf_counter() - started) * 1000,
+                error=(str(exc).strip() or type(exc).__name__)[:1000],
+            )
+            raise
+
+        if result is not None:
             await self._record_node_execution(
                 name=name,
                 state=state,
@@ -263,16 +250,14 @@ class ModuleBuildWorkflow:
                 status=WorkflowNodeExecutionStatus.COMPLETED,
                 duration_ms=(perf_counter() - started) * 1000,
             )
-            return result
-
-        return RunnableLambda(observed, name=name)
+        return result
 
     async def _record_node_execution(
         self,
         *,
         name: str,
         state: ModuleGraphState,
-        output: dict[str, Any] | None,
+        output: ModuleGraphState | None,
         status: WorkflowNodeExecutionStatus,
         duration_ms: float,
         error: str | None = None,
@@ -310,19 +295,9 @@ class ModuleBuildWorkflow:
     def _paper_selection_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
-        literature_run_id = state.get("literature_run_id")
-        if not literature_run_id or type(literature_run_id) != int or literature_run_id <= 0:
-            raise ValueError("literature_run_id must be a positive integer")
-        
-        interrupt_payload = PaperSelectionInterrupt(
-            literature_run_id=literature_run_id,
-        ).model_dump(mode="json")
-        
-        resume_value = interrupt(interrupt_payload)
-        
-        selection = PaperSelectionRequest.model_validate(resume_value)
-        
+        selection: PaperSelectionRequest,
+    ) -> ModuleGraphState:
+        validate_run_id(state.get("literature_run_id"))
         return {
             "selected_paper_ids": selection.selected_paper_ids,
             "code_requirements": (
@@ -337,25 +312,21 @@ class ModuleBuildWorkflow:
     def _literature_wait_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
+        signal: LiteratureCompletionSignal,
+    ) -> ModuleGraphState | None:
         literature_run_id = state.get("literature_run_id")
-
-        if type(literature_run_id) is not int or literature_run_id <= 0:
-            raise ValueError(
-                "literature_run_id must be a positive integer"
-            )
-
-        interrupt_payload = LiteratureWaitInterrupt(
-            literature_run_id=literature_run_id,
-        ).model_dump(mode="json")
-
-        resume_value = interrupt(interrupt_payload)
-        signal = LiteratureCompletionSignal.model_validate(resume_value)
+        validate_run_id(literature_run_id)
 
         if signal.literature_run_id != literature_run_id:
             raise ValueError(
                 "Literature completion signal does not match workflow"
             )
+
+        if (
+            signal.job_message_id is not None
+            and signal.job_message_id != state.get("literature_message_id")
+        ):
+            return None
 
         return {
             "status": WorkflowStatus.WAITING_FOR_PAPER_SELECTION.value,
@@ -366,7 +337,7 @@ class ModuleBuildWorkflow:
     async def _literature_dispatch_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
+    ) -> ModuleGraphState:
         literature_run_id = state.get("literature_run_id")
 
         if (
@@ -425,7 +396,7 @@ class ModuleBuildWorkflow:
     async def _code_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
+    ) -> ModuleGraphState:
         literature_run_id = state.get("literature_run_id")
         if (
             type(literature_run_id) is not int
@@ -531,7 +502,7 @@ class ModuleBuildWorkflow:
                 control_result["code_run_id"] = code_run_id
             return control_result
 
-        result: dict[str, Any] = {
+        result: ModuleGraphState = {
             "selected_papers": [
                 paper.model_dump(mode="json")
                 for paper in papers
@@ -551,31 +522,21 @@ class ModuleBuildWorkflow:
     async def _code_wait_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
-        """Pause until a Code Worker reports a persisted completed run."""
+        signal: CodeCompletionSignal,
+    ) -> ModuleGraphState | None:
         literature_run_id = state.get("literature_run_id")
-        if type(literature_run_id) is not int or literature_run_id <= 0:
-            raise ValueError("literature_run_id must be a positive integer")
-        if self.code_run_service is None:
-            raise RuntimeError("CodeRunService is required for queued code work")
-
-        resume_value = interrupt(
-            CodeWaitInterrupt(
-                literature_run_id=literature_run_id
-            ).model_dump(mode="json")
-        )
-        signal = CodeCompletionSignal.model_validate(resume_value)
+        validate_run_id(literature_run_id)
         if signal.literature_run_id != literature_run_id:
             raise ValueError("Code completion signal does not match workflow")
-
-        code_run = await self.code_run_service.get_run(signal.code_run_id)
-        if code_run.literature_run_id != literature_run_id:
-            raise ValueError("CodeRun belongs to another workflow")
+        code_run = await self.get_code_completion(signal)
+        current_attempt = state.get("attempts", {}).get(SupervisorStep.CODE.value, 1)
+        if (
+            code_run.attempt != current_attempt
+            or str(code_run.trace_id) != state.get("trace_id")
+        ):
+            return None
         if code_run.status is CodeRunStatus.FAILED:
             attempts = dict(state.get("attempts") or {})
-            current_attempt = max(
-                int(attempts.get(SupervisorStep.CODE.value, 1)), 1
-            )
             return self._failure_result(
                 step=SupervisorStep.CODE,
                 exc=RuntimeError(code_run.error or "CodeRun failed"),
@@ -594,10 +555,18 @@ class ModuleBuildWorkflow:
             "next_step": SupervisorStep.VALIDATION.value,
         }
 
+    async def get_code_completion(self, signal: CodeCompletionSignal) -> CodeRun:
+        if self.code_run_service is None:
+            raise RuntimeError("CodeRunService is required for queued code work")
+        code_run = await self.code_run_service.get_run(signal.code_run_id)
+        if code_run.literature_run_id != signal.literature_run_id:
+            raise ValueError("CodeRun belongs to another workflow")
+        return code_run
+
     async def _validation_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
+    ) -> ModuleGraphState:
         literature_run_id = state.get("literature_run_id")
         if (
             type(literature_run_id) is not int
@@ -733,7 +702,7 @@ class ModuleBuildWorkflow:
             if validation_run_id is not None:
                 control_result["validation_run_id"] = validation_run_id
             return control_result
-        result: dict[str, Any] = {
+        result: ModuleGraphState = {
             "code_artifacts": [
                 artifact.model_dump(mode="json")
                 for artifact in updated_artifacts
@@ -755,10 +724,10 @@ class ModuleBuildWorkflow:
     async def _supervisor_node(
         self,
         state: ModuleGraphState,
-    ) -> dict[str, Any]:
+    ) -> ModuleGraphState:
         decision = await self.supervisor_agent.run(state)
 
-        result: dict[str, Any] = {
+        result: ModuleGraphState = {
             "supervisor_decision": decision.model_dump(mode="json"),
             "status": decision.status.value,
             "next_step": decision.next_step.value,
@@ -773,7 +742,7 @@ class ModuleBuildWorkflow:
     def _route_supervisor(
         self,
         state: ModuleGraphState,
-    ) -> SupervisorRoute:
+    ) -> WorkflowNode:
         raw_decision = state.get("supervisor_decision")
 
         if raw_decision is None:
@@ -786,25 +755,25 @@ class ModuleBuildWorkflow:
             SupervisorAction.FAIL,
             SupervisorAction.CANCEL,
         }:
-            return "finish"
+            return WorkflowNode.FINISH
 
         if (
             decision.action is SupervisorAction.WAIT
             and decision.next_step is SupervisorStep.LITERATURE
         ):
-            return "literature_wait"
+            return WorkflowNode.LITERATURE_WAIT
 
         if (
             decision.action is SupervisorAction.WAIT
             and decision.next_step is SupervisorStep.CODE
         ):
-            return "code_wait"
+            return WorkflowNode.CODE_WAIT
 
-        routes: dict[SupervisorStep, SupervisorRoute] = {
-            SupervisorStep.LITERATURE: "literature_dispatch",
-            SupervisorStep.PAPER_SELECTION: "paper_selection",
-            SupervisorStep.CODE: "code",
-            SupervisorStep.VALIDATION: "validation",
+        routes: dict[SupervisorStep, WorkflowNode] = {
+            SupervisorStep.LITERATURE: WorkflowNode.LITERATURE_DISPATCH,
+            SupervisorStep.PAPER_SELECTION: WorkflowNode.PAPER_SELECTION,
+            SupervisorStep.CODE: WorkflowNode.CODE,
+            SupervisorStep.VALIDATION: WorkflowNode.VALIDATION,
         }
 
 
@@ -856,7 +825,7 @@ class ModuleBuildWorkflow:
         step: SupervisorStep,
         attempts: dict[str, int],
         current_attempt: int,
-    ) -> dict[str, Any] | None:
+    ) -> ModuleGraphState | None:
         if self.lifecycle_service is None:
             return None
         control = await self.lifecycle_service.check_control(
@@ -895,7 +864,7 @@ class ModuleBuildWorkflow:
         exc: Exception,
         attempts: dict[str, int],
         current_attempt: int,
-    ) -> dict[str, Any]:
+    ) -> ModuleGraphState:
         failure = self.failure_classifier.classify(
             step,
             exc,

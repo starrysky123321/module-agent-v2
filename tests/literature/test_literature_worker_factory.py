@@ -3,7 +3,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore
 
 from module_agent.bootstrap import worker_factories
 from module_agent.code.application.agent import CodeAgent
@@ -41,7 +41,7 @@ def test_run_service_factory_reuses_supplied_session() -> None:
     assert service.repository.session is session
 
 
-def test_module_workflow_coordinator_factory_releases_sessions_and_reuses_checkpointer(
+def test_module_workflow_coordinator_factory_releases_sessions_and_reuses_state_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -49,8 +49,7 @@ def test_module_workflow_coordinator_factory_releases_sessions_and_reuses_checkp
         "github_token",
         "test-github-token",
     )
-    session = AsyncMock(spec=AsyncSession)
-    checkpointer = AsyncMock(spec=AsyncPostgresSaver)
+    state_store = InMemoryWorkflowStateStore()
     github_client = MagicMock(spec=httpx.AsyncClient)
     get_github_client = MagicMock(return_value=github_client)
     code_agent = MagicMock(spec=CodeAgent)
@@ -75,10 +74,7 @@ def test_module_workflow_coordinator_factory_releases_sessions_and_reuses_checkp
         build_supervisor_agent,
     )
 
-    coordinator = build_module_workflow_coordinator(
-        session,
-        checkpointer,
-    )
+    coordinator = build_module_workflow_coordinator(state_store)
 
     assert coordinator.run_service.repository.session_factory is worker_factories.async_session_factory
     assert (
@@ -89,7 +85,7 @@ def test_module_workflow_coordinator_factory_releases_sessions_and_reuses_checkp
         coordinator.selection_service.paper_selection_repository.session_factory
         is worker_factories.async_session_factory
     )
-    assert coordinator.workflow_service.graph.checkpointer is checkpointer
+    assert coordinator.workflow_service.state_store is state_store
     get_github_client.assert_called_once_with()
     build_code_agent.assert_called_once_with(
         github_client=github_client,

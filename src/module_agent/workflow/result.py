@@ -24,7 +24,7 @@ class ModuleBuildResult(BaseModel):
     trace_id: UUID | None = None
     # 当前处理状态。
     status: WorkflowStatus
-    # 从 checkpoint 读取的实际执行策略与资源预算；旧任务可能没有。
+    # 从工作流状态读取的实际执行策略与资源预算；旧任务可能没有。
     validation_policy: ValidationPolicy | None = None
 
     # 用户选中的论文 ID。

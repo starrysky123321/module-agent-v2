@@ -21,6 +21,7 @@ AUTHOR_WEIGHT = 0.15
 DIRECT_URL_WEIGHT = 0.95
 MENTION_URL_WEIGHT = 0.10
 UNCORROBORATED_LINK_MAX = 0.65
+UNCORROBORATED_CITATION_MAX = 0.60
 IMPLEMENTATION_CLAIM_WEIGHT = 0.4
 MAX_KEYWORD_WEIGHT = 0.15
 ARCHIVED_PENALTY = 0.8
@@ -51,18 +52,31 @@ class RepositoryScoringService:
         candidate: RepositoryCandidate,
     ) -> RepositoryCandidate:
         """计算一个候选仓库的证据、来源和置信度。"""
-        # 旧候选也可能带 0.95 的普通页面链接，必须在评分边界重新限权。
-        evidence = [
-            item.model_copy(update={"weight": min(item.weight, MENTION_URL_WEIGHT)})
-            if item.evidence_type is RepositoryEvidenceType.PAPER_URL
-            else item
-            for item in candidate.evidence
-            if item.evidence_type
-            not in {
-                RepositoryEvidenceType.IMPLEMENTATION_URL,
-                RepositoryEvidenceType.IMPLEMENTATION_CLAIM,
-            }
-        ]
+        trusted_document_sources = {
+            str(url).strip()
+            for url in (paper.pdf_url, paper.landing_page_url, *paper.supplementary_urls)
+            if url
+        }
+        # 旧候选也可能带 0.95 的普通页面链接，必须在评分边界重新限权；
+        # 仅保留来自当前论文 PDF/落地页正文声明的 IMPLEMENTATION_URL。
+        evidence: list[RepositoryEvidence] = []
+        for item in candidate.evidence:
+            if item.evidence_type is RepositoryEvidenceType.PAPER_URL:
+                evidence.append(
+                    item.model_copy(
+                        update={"weight": min(item.weight, MENTION_URL_WEIGHT)}
+                    )
+                )
+            elif item.evidence_type is RepositoryEvidenceType.IMPLEMENTATION_URL:
+                if (
+                    item.source_url is not None
+                    and str(item.source_url).strip() in trusted_document_sources
+                ):
+                    evidence.append(
+                        item.model_copy(update={"weight": DIRECT_URL_WEIGHT})
+                    )
+            elif item.evidence_type is not RepositoryEvidenceType.IMPLEMENTATION_CLAIM:
+                evidence.append(item)
         raw_text = "\n".join(
             value
             for value in (
@@ -86,7 +100,8 @@ class RepositoryScoringService:
             )
 
         normalized_doi = _normalize_doi(paper.doi)
-        if normalized_doi and normalized_doi in raw_text.casefold():
+        doi_from_text = bool(normalized_doi and normalized_doi in raw_text.casefold())
+        if doi_from_text:
             evidence.append(
                 RepositoryEvidence(
                     evidence_type=RepositoryEvidenceType.DOI,
@@ -97,7 +112,8 @@ class RepositoryScoringService:
             )
 
         normalized_title = _normalize_text(paper.title)
-        if normalized_title and normalized_title in normalized_text:
+        title_from_text = bool(normalized_title and normalized_title in normalized_text)
+        if title_from_text:
             evidence.append(
                 RepositoryEvidence(
                     evidence_type=RepositoryEvidenceType.TITLE,
@@ -165,6 +181,23 @@ class RepositoryScoringService:
             and not identity_types.intersection(weights)
         ):
             confidence = min(confidence, UNCORROBORATED_LINK_MAX)
+        ownership_or_claim_types = {
+            RepositoryEvidenceType.IMPLEMENTATION_URL,
+            RepositoryEvidenceType.AUTHOR,
+            RepositoryEvidenceType.IMPLEMENTATION_CLAIM,
+        }
+        title_in_description = bool(
+            normalized_title
+            and normalized_title in _normalize_text(candidate.description or "")
+        )
+        if (
+            doi_from_text
+            and title_from_text
+            and not ownership_or_claim_types.intersection(weights)
+            and not title_in_description
+        ):
+            # 仅有 README 中出现 DOI+标题（典型 BibTeX 引用）而无仓库简介/作者/实现声明佐证时，首评与重评均封顶低于推荐门槛。
+            confidence = min(confidence, UNCORROBORATED_CITATION_MAX)
         if candidate.archived:
             confidence *= ARCHIVED_PENALTY
         confidence = round(confidence, 4)
@@ -209,8 +242,10 @@ def _repository_claims_implementation(title: str, readme: str) -> bool:
     if not normalized_title:
         return False
     declaration = (
-        r"\bthis (?:is|repository (?:contains|provides|is)|repo (?:contains|provides|is)) "
-        r"(?:[a-z0-9]+ ){0,4}implementation (?:of|for) (?:the |our |paper |method |algorithm |titled )*"
+        r"(?:\bthis (?:is|repository (?:contains|provides|is)|repo (?:contains|provides|is)) "
+        r"(?:(?!not\b|unofficial\b|independent\b)[a-z0-9]+ ){0,4}(?:implementation|code) (?:of|for) "
+        r"|(?<!not the )(?<!not an )(?<!not )\bofficial (?:[a-z0-9]+ ){0,4}(?:implementation|code) (?:of|for) )"
+        r"(?:the |our |paper |method |algorithm |titled )*"
     )
     return (
         re.search(declaration + re.escape(normalized_title) + r"\b", text) is not None

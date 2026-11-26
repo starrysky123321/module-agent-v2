@@ -49,13 +49,13 @@ def test_readiness_returns_503_without_leaking_exception(monkeypatch) -> None:
 
 
 def test_default_readiness_includes_the_real_checkpoint_probe():
-    assert health_module._DEPENDENCY_PROBES["checkpoint"] is health_module._check_checkpoint
+    assert health_module._DEPENDENCY_PROBES["checkpoint"] is health_module._check_workflow_state
 
 
-def test_checkpoint_probe_uses_shared_manager(monkeypatch):
+def test_checkpoint_probe_uses_shared_state_store(monkeypatch):
     probe = AsyncMock()
-    monkeypatch.setattr(health_module.postgres_checkpointer_manager, "check_health", probe)
-    asyncio.run(health_module._check_checkpoint())
+    monkeypatch.setattr(health_module.workflow_state_store, "check_health", probe)
+    asyncio.run(health_module._check_workflow_state())
     probe.assert_awaited_once_with()
 
 

@@ -10,9 +10,6 @@ from module_agent.shared.messaging.rabbitmq import (
     rabbitmq_connection_manager,
 )
 from module_agent.shared.llm.qwen_client import qwen_client_manager
-from module_agent.shared.checkpoint.postgres import (
-    postgres_checkpointer_manager,
-)
 from module_agent.code.adapters.github_client import (
     github_client_manager,
 )
@@ -36,10 +33,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     validate_runtime_security(app_settings)
     logger.info("application starting")
     try:
-        await postgres_checkpointer_manager.start()
         yield
     finally:
-        await postgres_checkpointer_manager.close()
         await database_engine.dispose()
         await redis_client.aclose()
         await rabbitmq_connection_manager.close()

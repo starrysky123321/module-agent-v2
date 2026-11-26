@@ -1,20 +1,27 @@
 import asyncio
 import os
 from pathlib import Path
-from uuid import uuid4
 from unittest.mock import AsyncMock
 
 import pytest
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from psycopg import AsyncConnection
-from psycopg_pool import AsyncConnectionPool
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from module_agent.shared.checkpoint.postgres import PostgresCheckpointerManager
-
+from module_agent.bootstrap import database_models  # noqa: F401
+from module_agent.literature.adapters.database.models.run import LiteratureRunModel
+from module_agent.shared.database.session import create_database_engine
+from module_agent.workflow.adapters.database.state_store import (
+    PostgresWorkflowStateStore,
+)
+from module_agent.workflow.adapters.database.repository import (
+    TransactionalModuleWorkflowRunRepository,
+)
+from module_agent.workflow.lifecycle import ModuleWorkflowRunStatus
+from module_agent.workflow.lifecycle_service import ModuleWorkflowLifecycleService
+from module_agent.workflow.state_store import WorkflowNode
 from module_agent.shared.config import app_settings
 from module_agent.workflow.domain import PaperSelectionRequest
 from module_agent.workflow.service import ModuleWorkflowService
-from module_agent.workflow.state import workflow_thread_id
 from module_agent.literature.application.dispatch import LiteratureRunDispatcher
 from module_agent.workflow.graph import ModuleBuildWorkflow
 from module_agent.code.application.agent import CodeAgent
@@ -37,7 +44,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _workflow_service(checkpointer: AsyncPostgresSaver) -> ModuleWorkflowService:
+def _workflow_service(
+    state_store: PostgresWorkflowStateStore, lifecycle=None
+) -> ModuleWorkflowService:
     code_input_loader = AsyncMock(spec=SelectedPaperCodeInputLoader)
     code_input_loader.load.return_value = [
         CodePaperInput(
@@ -65,90 +74,124 @@ def _workflow_service(checkpointer: AsyncPostgresSaver) -> ModuleWorkflowService
         literature_dispatcher=AsyncMock(spec=LiteratureRunDispatcher),
         code_agent=code_agent,
         code_input_loader=code_input_loader,
-        validation_agent=build_validation_agent(
-            workspace_root=Path.cwd()
-        ),
-        checkpointer=checkpointer,
-    ).build()
+        validation_agent=build_validation_agent(workspace_root=Path.cwd()),
+        state_store=state_store,
+        lifecycle_service=lifecycle,
+    )
     return ModuleWorkflowService(graph)
 
 
+async def _create_run(engine, run_id: int | None = None) -> int:
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory.begin() as session:
+        task = LiteratureRunModel(id=run_id, status="completed", request={})
+        session.add(task)
+        await session.flush()
+        return task.id
+
+
+async def _delete_run(engine, run_id: int) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(
+            delete(LiteratureRunModel).where(LiteratureRunModel.id == run_id)
+        )
+
+
 def test_workflow_resumes_after_postgres_connection_is_reopened() -> None:
-    database_url = app_settings.langgraph_database_url
-    assert database_url, "LANGGRAPH_DATABASE_URL must be configured"
-
-    run_id = uuid4().int % 2_000_000_000 + 1
-    thread_id = workflow_thread_id(run_id)
-
     async def verify() -> None:
+        first_engine = create_database_engine(app_settings.database_url)
+        second_engine = create_database_engine(app_settings.database_url)
+        run_id = await _create_run(first_engine, 2**32 + 1)
         try:
-            async with AsyncPostgresSaver.from_conn_string(
-                database_url
-            ) as first_checkpointer:
-                first_service = _workflow_service(first_checkpointer)
-                prompt = await first_service.start_paper_selection(
-                    run_id,
-                    code_requirements="Use PyTorch",
-                )
-
-                assert prompt.literature_run_id == run_id
-
-            async with AsyncPostgresSaver.from_conn_string(
-                database_url
-            ) as second_checkpointer:
-                second_service = _workflow_service(second_checkpointer)
-                restored_prompt = await second_service.start_paper_selection(
-                    run_id
-                )
-                state = await second_service.resume_paper_selection(
-                    run_id,
-                    PaperSelectionRequest(selected_paper_ids=[51, 42]),
-                )
-
-                assert restored_prompt == prompt
-                assert state["selected_paper_ids"] == [51, 42]
-                assert state["code_requirements"] == "Use PyTorch"
-                assert state["status"] == "completed"
-                assert state["next_step"] == "finish"
+            first_store = PostgresWorkflowStateStore(first_engine)
+            first = _workflow_service(first_store, _lifecycle(first_engine))
+            prompt = await first.start_paper_selection(
+                run_id, code_requirements="Use PyTorch"
+            )
+            assert (
+                await first.get_lifecycle(run_id)
+            ).status is ModuleWorkflowRunStatus.WAITING_FOR_SELECTION
+            await first_engine.dispose()
+            second_store = PostgresWorkflowStateStore(second_engine)
+            await second_store.check_health()
+            service = _workflow_service(second_store, _lifecycle(second_engine))
+            assert await service.start_paper_selection(run_id) == prompt
+            state = await service.resume_paper_selection(
+                run_id,
+                PaperSelectionRequest(selected_paper_ids=[51, 42]),
+            )
+            assert state["selected_paper_ids"] == [51, 42]
+            assert state["code_requirements"] == "Use PyTorch"
+            assert state["status"] == "completed"
+            assert (await second_store.load(run_id)).node is WorkflowNode.FINISH
+            assert (
+                await service.get_lifecycle(run_id)
+            ).status is ModuleWorkflowRunStatus.COMPLETED
         finally:
-            async with AsyncPostgresSaver.from_conn_string(
-                database_url
-            ) as cleanup_checkpointer:
-                await cleanup_checkpointer.adelete_thread(thread_id)
+            await _delete_run(second_engine, run_id)
+            await first_engine.dispose()
+            await second_engine.dispose()
 
     asyncio.run(verify())
 
 
-def test_compiled_workflow_survives_a_stale_checkpoint_connection_without_rebuild():
-    """Kill only this test's own idle backend; keep the saver and graph unchanged."""
-    database_url = app_settings.langgraph_database_url
-    assert database_url, "LANGGRAPH_DATABASE_URL must be configured"
-    run_id = uuid4().int % 2_000_000_000 + 1
-    thread_id = workflow_thread_id(run_id)
-
-    async def verify():
-        manager = PostgresCheckpointerManager(database_url)
-        saver = await manager.start()
+def test_advisory_lock_serializes_concurrent_selections_from_separate_engines() -> None:
+    async def verify() -> None:
+        first_engine = create_database_engine(app_settings.database_url)
+        second_engine = create_database_engine(app_settings.database_url)
+        run_id = await _create_run(first_engine)
         try:
-            service = _workflow_service(saver)
-            prompt = await service.start_paper_selection(run_id)
-            assert isinstance(saver.conn, AsyncConnectionPool)
-            async with saver.conn.connection() as owned_connection:
-                backend_pid = owned_connection.info.backend_pid
-            # It is now idle in this test-owned pool, not a user task connection.
-            async with await AsyncConnection.connect(database_url, autocommit=True) as control:
-                await control.execute("SELECT pg_terminate_backend(%s)", (backend_pid,))
-            # Do not call health/restart before the real graph read.
-            restored = await service.start_paper_selection(run_id)
-            assert restored == prompt
-            assert manager.get_checkpointer() is saver
-            state = await service.resume_paper_selection(run_id, PaperSelectionRequest(selected_paper_ids=[51, 42]))
-            assert state["status"] == "completed"
-            await manager.check_health()
+            first = _workflow_service(PostgresWorkflowStateStore(first_engine))
+            second = _workflow_service(PostgresWorkflowStateStore(second_engine))
+            await first.start_paper_selection(run_id)
+            request = PaperSelectionRequest(selected_paper_ids=[51, 42])
+            results = await asyncio.gather(
+                first.resume_paper_selection(run_id, request),
+                second.resume_paper_selection(run_id, request),
+            )
+            assert results[0] == results[1]
+            assert results[0]["status"] == "completed"
+            assert (
+                first.engine.code_agent.run.await_count
+                + second.engine.code_agent.run.await_count
+                == 1
+            )
         finally:
-            try:
-                await saver.adelete_thread(thread_id)
-            finally:
-                await manager.close()
+            await _delete_run(first_engine, run_id)
+            await first_engine.dispose()
+            await second_engine.dispose()
+
+    asyncio.run(verify())
+
+
+def _lifecycle(engine) -> ModuleWorkflowLifecycleService:
+    repository = TransactionalModuleWorkflowRunRepository(
+        async_sessionmaker(engine, expire_on_commit=False)
+    )
+    return ModuleWorkflowLifecycleService(repository, default_timeout_seconds=3600)
+
+
+def test_postgres_lifecycle_rejects_a_stale_completion_write() -> None:
+    async def verify() -> None:
+        engine = create_database_engine(app_settings.database_url)
+        run_id = await _create_run(engine)
+        try:
+            writer = _lifecycle(engine)
+            await writer.start(run_id)
+            stale = await writer.get(run_id)
+            cancelled = await _lifecycle(engine).cancel(run_id)
+            result = await writer.repository.save(
+                stale.model_copy(
+                    update={
+                        "status": ModuleWorkflowRunStatus.COMPLETED,
+                        "finished_at": cancelled.finished_at,
+                    }
+                )
+            )
+            assert result == cancelled
+            assert await writer.get(run_id) == cancelled
+        finally:
+            await _delete_run(engine, run_id)
+            await engine.dispose()
 
     asyncio.run(verify())

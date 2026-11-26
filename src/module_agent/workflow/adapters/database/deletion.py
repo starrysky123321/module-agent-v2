@@ -28,7 +28,7 @@ class SqlAlchemyTaskDeletionRepository:
                     .with_for_update(nowait=True)
                 )
                 if status is None:
-                    return  # Idempotent retry, including checkpoint cleanup.
+                    return  # Idempotent retry, including state cleanup.
                 workflow_status = await session.scalar(
                     select(ModuleWorkflowRunModel.status)
                     .where(ModuleWorkflowRunModel.literature_run_id == run_id)

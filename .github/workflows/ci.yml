@@ -38,7 +38,6 @@ jobs:
 
     env:
       DATABASE_URL: postgresql+asyncpg://module_agent:ci_password@localhost:5432/module_agent
-      LANGGRAPH_DATABASE_URL: postgresql://module_agent:ci_password@localhost:5432/module_agent
       REDIS_URL: redis://localhost:6379/0
       RABBITMQ_URL: amqp://module_agent:ci_password@localhost:5672/module_agent
       LITERATURE_QUERY_PLANNER: rule
@@ -59,6 +58,5 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run basedpyright src --level error
       - run: uv run alembic upgrade head
-      - run: uv run python -m module_agent.cli.setup_langgraph_checkpointer
       - run: uv run pytest -q --cov=module_agent --cov-fail-under=80
       - run: docker build -t module-agent:ci .

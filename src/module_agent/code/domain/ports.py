@@ -43,6 +43,19 @@ class RepositorySearcher(Protocol):
         ...
 
 
+class RepositoryEvidenceToolPort(Protocol):
+    """Look up repository metadata and README content through read-only calls."""
+
+    async def search_by_query(
+        self,
+        query: str,
+        *,
+        limit: int,
+    ) -> Sequence[RepositoryCandidate]:
+        """Return raw observations or raise RepositoryEvidenceLookupError."""
+        ...
+
+
 class RepositoryFetcher(Protocol):
     """安全获取已确认仓库的端口。"""
 

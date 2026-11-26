@@ -14,7 +14,7 @@ from module_agent.supervision.domain import SupervisorObservationSink
 from module_agent.validation.application.agent import ValidationAgent
 from module_agent.bootstrap.api_dependencies import (
     get_code_agent,
-    get_module_build_graph,
+    get_module_build_workflow,
     get_module_workflow_service,
     get_module_workflow_coordinator,
     get_supervisor_agent,
@@ -27,13 +27,10 @@ from module_agent.bootstrap.api_dependencies import (
     get_workflow_literature_run_dispatcher,
     get_literature_run_executor,
     get_literature_run_service,
-    get_langgraph_checkpointer,
+    get_workflow_state_store,
 )
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph.state import CompiledStateGraph
-from module_agent.shared.checkpoint.postgres import (
-    postgres_checkpointer_manager,
-)
+from module_agent.workflow.graph import ModuleBuildWorkflow
+from module_agent.workflow.state_store import InMemoryWorkflowStateStore
 from module_agent.literature.adapters.database.repositories.run import (
     SqlAlchemyLiteratureRunRepository,
 )
@@ -163,39 +160,8 @@ def test_fastapi_builds_literature_agent_dependency_chain() -> None:
     }
 
 
-def test_langgraph_checkpointer_dependency_returns_started_saver(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    saver = object()
-    get_checkpointer = MagicMock(return_value=saver)
-    monkeypatch.setattr(
-        postgres_checkpointer_manager,
-        "get_checkpointer",
-        get_checkpointer,
-    )
-
-    assert get_langgraph_checkpointer() is saver
-    get_checkpointer.assert_called_once_with()
-
-
-def test_langgraph_checkpointer_dependency_does_not_start_manager(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    get_checkpointer = MagicMock(
-        side_effect=RuntimeError("manager is not started")
-    )
-    start = AsyncMock()
-    monkeypatch.setattr(
-        postgres_checkpointer_manager,
-        "get_checkpointer",
-        get_checkpointer,
-    )
-    monkeypatch.setattr(postgres_checkpointer_manager, "start", start)
-
-    with pytest.raises(RuntimeError, match="not started"):
-        get_langgraph_checkpointer()
-
-    start.assert_not_awaited()
+def test_workflow_state_store_dependency_returns_shared_instance() -> None:
+    assert get_workflow_state_store() is api_dependencies.workflow_state_store
 
 
 def test_code_agent_dependency_uses_shared_clients_and_settings(
@@ -303,7 +269,7 @@ def test_fastapi_builds_module_workflow_with_injected_dependencies() -> None:
     code_agent = MagicMock(spec=CodeAgent)
     validation_agent = MagicMock(spec=ValidationAgent)
     supervisor_agent = SupervisorAgent()
-    checkpointer = InMemorySaver()
+    state_store = InMemoryWorkflowStateStore()
     application.dependency_overrides[get_workflow_literature_run_dispatcher] = (
         lambda: literature_dispatcher
     )
@@ -314,25 +280,22 @@ def test_fastapi_builds_module_workflow_with_injected_dependencies() -> None:
     application.dependency_overrides[get_supervisor_agent] = (
         lambda: supervisor_agent
     )
-    application.dependency_overrides[get_langgraph_checkpointer] = (
-        lambda: checkpointer
+    application.dependency_overrides[get_workflow_state_store] = (
+        lambda: state_store
     )
 
     @application.get("/workflow-dependency-check")
     async def dependency_check(
-        graph: Annotated[
-            CompiledStateGraph,
-            Depends(get_module_build_graph),
+        engine: Annotated[
+            ModuleBuildWorkflow,
+            Depends(get_module_build_workflow),
         ],
     ) -> dict[str, bool]:
         return {
-            "is_compiled_graph": isinstance(graph, CompiledStateGraph),
-            "has_literature_dispatch_node": (
-                "literature_dispatch" in graph.nodes
-            ),
-            "has_literature_wait_node": "literature_wait" in graph.nodes,
-            "has_selection_node": "paper_selection" in graph.nodes,
-            "uses_checkpointer": graph.checkpointer is checkpointer,
+            "is_workflow": isinstance(engine, ModuleBuildWorkflow),
+            "uses_state_store": engine.state_store is state_store,
+            "uses_dispatcher": engine.literature_dispatcher is literature_dispatcher,
+            "uses_supervisor": engine.supervisor_agent is supervisor_agent,
         }
 
     async def send_request() -> httpx.Response:
@@ -347,22 +310,22 @@ def test_fastapi_builds_module_workflow_with_injected_dependencies() -> None:
 
     assert response.status_code == 200
     assert response.json() == {
-        "is_compiled_graph": True,
-        "has_literature_dispatch_node": True,
-        "has_literature_wait_node": True,
-        "has_selection_node": True,
-        "uses_checkpointer": True,
+        "is_workflow": True,
+        "uses_state_store": True,
+        "uses_dispatcher": True,
+        "uses_supervisor": True,
     }
 
 
-def test_module_workflow_service_wraps_injected_graph() -> None:
-    graph = MagicMock(spec=CompiledStateGraph)
+def test_module_workflow_service_wraps_injected_engine() -> None:
+    engine = MagicMock(spec=ModuleBuildWorkflow)
+    engine.state_store = InMemoryWorkflowStateStore()
     lifecycle_service = MagicMock(spec=ModuleWorkflowLifecycleService)
 
-    service = get_module_workflow_service(graph, lifecycle_service)
+    service = get_module_workflow_service(engine, lifecycle_service)
 
     assert isinstance(service, ModuleWorkflowService)
-    assert service.graph is graph
+    assert service.engine is engine
     assert service.lifecycle_service is lifecycle_service
 
 
@@ -395,7 +358,7 @@ def test_workflow_dependency_tree_does_not_acquire_a_request_session():
     application.dependency_overrides[get_code_agent] = lambda: MagicMock(spec=CodeAgent)
     application.dependency_overrides[get_validation_agent] = lambda: MagicMock(spec=ValidationAgent)
     application.dependency_overrides[get_supervisor_agent] = lambda: SupervisorAgent()
-    application.dependency_overrides[get_langgraph_checkpointer] = lambda: InMemorySaver()
+    application.dependency_overrides[get_workflow_state_store] = lambda: InMemoryWorkflowStateStore()
 
     @application.get("/workflow")
     async def endpoint(coordinator: Annotated[ModuleWorkflowCoordinator, Depends(get_module_workflow_coordinator)]):

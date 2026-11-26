@@ -18,6 +18,9 @@ class PaperSelectionService:
         self.literature_run_repository = literature_run_repository
         self.paper_selection_repository = paper_selection_repository
 
+    async def get_selection(self, run_id: int) -> PaperSelection | None:
+        return await self.paper_selection_repository.get_by_run_id(run_id)
+
     async def confirm_selection(
         self,
         run_id: int,

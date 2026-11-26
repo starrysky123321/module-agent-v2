@@ -31,6 +31,7 @@ from module_agent.workflow.adapters.database.model import (
 from module_agent.workflow.adapters.database.node_execution_model import (
     WorkflowNodeExecutionModel,
 )
+from module_agent.workflow.adapters.database.state_model import WorkflowStateModel
 from module_agent.experiments.database import (
     ExperimentJobModel, ExperimentWorkerModel, ExperimentArtifactModel,
 )
@@ -54,4 +55,5 @@ __all__ = [
     "ValidationRunReportModel",
     "ModuleWorkflowRunModel",
     "WorkflowNodeExecutionModel",
+    "WorkflowStateModel",
 ]

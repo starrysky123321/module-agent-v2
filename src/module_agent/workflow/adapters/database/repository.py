@@ -1,5 +1,8 @@
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from module_agent.shared.exceptions import WorkflowLifecycleNotFoundError
 from module_agent.workflow.adapters.database.model import (
     ModuleWorkflowRunModel,
 )
@@ -110,4 +113,29 @@ class TransactionalModuleWorkflowRunRepository:
                 repository = SqlAlchemyModuleWorkflowRunRepository(
                     session
                 )
+                if run.updated_at is None:
+                    await session.execute(
+                        insert(ModuleWorkflowRunModel)
+                        .values(
+                            literature_run_id=run.literature_run_id,
+                            trace_id=run.trace_id,
+                            status=run.status.value,
+                            deadline_at=run.deadline_at,
+                        )
+                        .on_conflict_do_nothing(index_elements=[ModuleWorkflowRunModel.literature_run_id])
+                    )
+                    existing = await repository.get(run.literature_run_id)
+                    if existing is None:
+                        raise WorkflowLifecycleNotFoundError(run.literature_run_id)
+                    return existing
+
+                current = await session.scalar(
+                    select(ModuleWorkflowRunModel)
+                    .where(ModuleWorkflowRunModel.literature_run_id == run.literature_run_id)
+                    .with_for_update()
+                )
+                if current is None:
+                    raise WorkflowLifecycleNotFoundError(run.literature_run_id)
+                if current.updated_at != run.updated_at:
+                    return repository._to_domain(current)
                 return await repository.save(run)

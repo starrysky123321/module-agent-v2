@@ -24,6 +24,7 @@ class GitHubClientManager:
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=self.timeout_seconds,
+                follow_redirects=True,
             )
         return self._client
 

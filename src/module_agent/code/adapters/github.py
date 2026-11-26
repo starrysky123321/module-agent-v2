@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 
 import httpx
@@ -8,7 +9,11 @@ from module_agent.code.adapters.pdf_repository import (
     PdfRepositorySearcher,
     get_github_repository,
 )
-from module_agent.code.domain.errors import PdfDownloadError, PdfParseError
+from module_agent.code.domain.errors import (
+    PdfDownloadError,
+    PdfParseError,
+    RepositoryEvidenceLookupError,
+)
 from module_agent.code.domain.repository import (
     RepositoryCandidate,
     RepositoryEvidence,
@@ -67,8 +72,9 @@ class GitHubRepositorySearcher:
         if not 1 <= limit <= 100:
             raise ValueError("GitHub repository search limit must be between 1 and 100")
 
-        # 显式实现地址不应被 GitHub 全文标题检索或参考链接的排序淹没。
+        # 1. 文档内优先：先查论文摘要声明、PDF 正文声明与论文页，避免被 GitHub 全站噪音淹没。
         candidates: list[RepositoryCandidate] = []
+        has_declared_in_document = False
         for url in declared_implementation_links(paper.abstract or "")[:limit]:
             try:
                 item = await get_github_repository(
@@ -80,49 +86,24 @@ class GitHubRepositorySearcher:
                     candidates.append(
                         candidate.model_copy(update={"readme_text": readme})
                     )
+                    has_declared_in_document = True
             except httpx.HTTPError as exc:
                 logger.warning(
                     "Declared repository lookup failed ({})", type(exc).__name__
                 )
 
-        try:
-            response = await self.client.get(
-                "/search/repositories",
-                params={
-                    "q": f'"{paper.title}" in:name,description,readme',
-                    "per_page": limit,
-                    "sort": "stars",
-                    "order": "desc",
-                },
-                headers=self._headers(),
-            )
-            response.raise_for_status()
-            title_items = response.json().get("items", [])
-        except httpx.HTTPError:
-            if not candidates:
-                raise
-            logger.warning(
-                "Title repository search failed; retaining declared repositories"
-            )
-            title_items = []
-
-        for item in title_items:
-            candidate = self._parse_candidate(item)
-            if candidate is None:
-                continue
-            readme = await self._get_readme(candidate.full_name)
-            candidates.append(candidate.model_copy(update={"readme_text": readme}))
-
         if paper.pdf_url is not None:
             try:
-                repositories = await PdfRepositorySearcher(
+                pdf_searcher = PdfRepositorySearcher(
                     self.client,
+                    headers=self._headers(),
                     max_bytes=self.pdf_max_bytes,
                     timeout_seconds=self.pdf_timeout_seconds,
                     parse_timeout_seconds=self.pdf_parse_timeout_seconds,
                     max_pages=self.pdf_max_pages,
                     max_memory_bytes=self.pdf_parse_memory_bytes,
-                ).search_github_links(
+                )
+                pdf_items = await pdf_searcher.search_github_links_with_declarations(
                     paper=paper,
                     limit=limit,
                 )
@@ -138,22 +119,36 @@ class GitHubRepositorySearcher:
                     type(exc).__name__,
                     str(exc),
                 )
-                repositories = []
+                pdf_items = []
 
-            for item in repositories:
+            parsed_pdf: list[tuple[RepositoryCandidate, bool]] = []
+            for item, is_declared in pdf_items:
                 candidate = self._parse_candidate(item)
-                if candidate is None:
-                    continue
-                readme = await self._get_readme(candidate.full_name)
-
-                direct_evidence = RepositoryEvidence.model_validate(
-                    {
-                        "evidence_type": RepositoryEvidenceType.PAPER_URL,
-                        "description": ("Repository URL found in paper PDF"),
-                        "weight": 0.10,
-                        "source_url": paper.pdf_url,
-                    }
-                )
+                if candidate is not None:
+                    parsed_pdf.append((candidate, is_declared))
+            readmes = await self._fetch_readmes_concurrently(
+                [candidate.full_name for candidate, _ in parsed_pdf]
+            )
+            for (candidate, is_declared), readme in zip(parsed_pdf, readmes, strict=True):
+                if is_declared:
+                    has_declared_in_document = True
+                    direct_evidence = RepositoryEvidence.model_validate(
+                        {
+                            "evidence_type": RepositoryEvidenceType.IMPLEMENTATION_URL,
+                            "description": "论文 PDF 正文明确声明此仓库为自身实现地址",
+                            "weight": 0.95,
+                            "source_url": paper.pdf_url,
+                        }
+                    )
+                else:
+                    direct_evidence = RepositoryEvidence.model_validate(
+                        {
+                            "evidence_type": RepositoryEvidenceType.PAPER_URL,
+                            "description": "Repository URL found in paper PDF",
+                            "weight": 0.10,
+                            "source_url": paper.pdf_url,
+                        }
+                    )
                 candidates.append(
                     candidate.model_copy(
                         update={
@@ -170,9 +165,10 @@ class GitHubRepositorySearcher:
             try:
                 linked_repositories = await PaperLinkRepositorySearcher(
                     self.client,
+                    headers=self._headers(),
                     max_bytes=self.landing_page_max_bytes,
                     timeout_seconds=self.pdf_timeout_seconds,
-                ).search_github_links(paper, limit=limit)
+                ).search_github_links_with_declarations(paper, limit=limit)
             except (httpx.HTTPError, PdfDownloadError) as exc:
                 logger.warning(
                     "Paper page repository discovery failed for paper {} ({}): {}",
@@ -182,22 +178,39 @@ class GitHubRepositorySearcher:
                 )
                 linked_repositories = []
 
-            for item, source_url in linked_repositories:
+            parsed_links: list[tuple[RepositoryCandidate, str, bool]] = []
+            for item, source_url, is_declared in linked_repositories:
                 candidate = self._parse_candidate(item)
-                if candidate is None:
-                    continue
-                readme = await self._get_readme(candidate.full_name)
-                evidence = RepositoryEvidence.model_validate(
-                    {
-                        "evidence_type": RepositoryEvidenceType.PAPER_URL,
-                        "description": (
-                            "Repository URL found on a paper or "
-                            "supplementary-material page"
-                        ),
-                        "weight": 0.10,
-                        "source_url": source_url,
-                    }
-                )
+                if candidate is not None:
+                    parsed_links.append((candidate, source_url, is_declared))
+            link_readmes = await self._fetch_readmes_concurrently(
+                [candidate.full_name for candidate, _, _ in parsed_links]
+            )
+            for (candidate, source_url, is_declared), readme in zip(
+                parsed_links, link_readmes, strict=True
+            ):
+                if is_declared:
+                    has_declared_in_document = True
+                    evidence = RepositoryEvidence.model_validate(
+                        {
+                            "evidence_type": RepositoryEvidenceType.IMPLEMENTATION_URL,
+                            "description": "论文落地页明确声明此仓库为自身实现地址",
+                            "weight": 0.95,
+                            "source_url": source_url,
+                        }
+                    )
+                else:
+                    evidence = RepositoryEvidence.model_validate(
+                        {
+                            "evidence_type": RepositoryEvidenceType.PAPER_URL,
+                            "description": (
+                                "Repository URL found on a paper or "
+                                "supplementary-material page"
+                            ),
+                            "weight": 0.10,
+                            "source_url": source_url,
+                        }
+                    )
                 candidates.append(
                     candidate.model_copy(
                         update={
@@ -207,7 +220,77 @@ class GitHubRepositorySearcher:
                     )
                 )
 
+        # 2. 兜底搜索：仅当文档内未发现明确声明的实现地址时，再回退到 GitHub 全站标题搜索。
+        if not has_declared_in_document:
+            try:
+                candidates.extend(
+                    await self._search_by_query(f'"{paper.title}"', limit=limit)
+                )
+            except httpx.HTTPError:
+                if not candidates:
+                    raise
+                logger.warning(
+                    "Title repository search failed; retaining in-document repositories"
+                )
+
         return self._deduplicate_candidates(candidates)
+
+    async def search_by_query(
+        self, query: str, *, limit: int
+    ) -> list[RepositoryCandidate]:
+        """Search GitHub metadata and README without crawling paper links."""
+        if not 1 <= limit <= 100:
+            raise ValueError("GitHub repository search limit must be between 1 and 100")
+        try:
+            return await self._search_by_query(query, limit=limit)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Targeted repository lookup failed ({})", type(exc).__name__)
+            raise RepositoryEvidenceLookupError("GitHub lookup failed") from exc
+
+    async def _search_by_query(
+        self, query: str, *, limit: int
+    ) -> list[RepositoryCandidate]:
+        response = await self.client.get(
+            "/search/repositories",
+            params={
+                "q": f"{query} in:name,description,readme",
+                "per_page": limit,
+                "sort": "stars",
+                "order": "desc",
+            },
+            headers=self._headers(),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        items = payload.get("items", []) if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("GitHub repository search returned an invalid items array")
+        parsed = [
+            candidate
+            for item in items[:limit]
+            if (candidate := self._parse_candidate(item)) is not None
+        ]
+        readmes = await self._fetch_readmes_concurrently(
+            [candidate.full_name for candidate in parsed]
+        )
+        return [
+            candidate.model_copy(update={"readme_text": readme})
+            for candidate, readme in zip(parsed, readmes, strict=True)
+        ]
+
+    async def _fetch_readmes_concurrently(
+        self, full_names: list[str], *, max_concurrency: int = 5
+    ) -> list[str | None]:
+        """并发拉取候选仓库 README，避免串行放大延迟。"""
+        if not full_names:
+            return []
+        semaphore = asyncio.Semaphore(max_concurrency)
+
+        async def _load(name: str) -> str | None:
+            async with semaphore:
+                return await self._get_readme(name)
+
+        return list(await asyncio.gather(*(_load(name) for name in full_names)))
 
     @staticmethod
     def _deduplicate_candidates(

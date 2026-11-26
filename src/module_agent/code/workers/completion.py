@@ -1,4 +1,4 @@
-"""Worker that resumes LangGraph after Code Agent completion."""
+"""Worker that resumes the workflow after Code Agent completion."""
 
 from module_agent.code.domain.events import (
     CodeCompletedEvent,
@@ -10,7 +10,7 @@ from module_agent.workflow.service import ModuleWorkflowService
 
 
 class CodeCompletionWorker:
-    """Translate CodeRun completion events into graph resume commands."""
+    """Translate CodeRun completion events into workflow resume signals."""
 
     def __init__(
         self,
@@ -33,6 +33,7 @@ class CodeCompletionWorker:
                 await self.workflow_service.resume_code_workflow(
                     event.literature_run_id,
                     event.code_run_id,
+                    trace_id=event.trace_id,
                 )
             except Exception:
                 QUEUE_JOBS.labels(

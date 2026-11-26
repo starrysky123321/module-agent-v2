@@ -13,6 +13,7 @@ from module_agent.code.adapters.reproduction import LocalReproductionBuilder
 from module_agent.code.adapters.workspace import LocalCodeWorkspace
 from module_agent.code.adapters.workspace_budget import LocalWorkspaceBudgetGuard
 from module_agent.code.application.agent import CodeAgent
+from module_agent.code.application.harness import BoundedRepositoryEvidenceHarness
 from module_agent.shared.llm.qwen_client import QwenClientManager
 
 
@@ -78,5 +79,6 @@ def build_code_agent(
         confidence_threshold=confidence_threshold,
         search_limit=search_limit,
         workspace_budget=LocalWorkspaceBudgetGuard(workspace_root),
+        evidence_harness=BoundedRepositoryEvidenceHarness(searcher),
     )
     
