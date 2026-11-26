@@ -1,0 +1,31 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+htmlcov/
+*.py[cod]
+*.log
+.DS_Store
+.vscode/
+
+# Local runtime artifacts
+workspaces/
+.trash/
+
+# Local planning and learning notes
+/AGENT_ROADMAP.md
+/ARCHITECTURE.md
+/CODE_AGENT_PLAN.md
+/GIT_WORKFLOW.md
+/M8_PRODUCTION_READINESS.md
+/PROJECT_QUICKSTART.md
+/SUPERVISOR_AGENT_PLAN.md
+/VALIDATION_AGENT_PLAN.md
+/observability/alertmanager.local.yml
+/backups/

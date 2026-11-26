@@ -1,0 +1,421 @@
+[
+  {
+    "id": "dropedge",
+    "source": "https://arxiv.org/abs/1907.10903",
+    "paper": {
+      "paper_id": 1,
+      "source": "arxiv",
+      "source_id": "1907.10903",
+      "title": "DropEdge: Towards Deep Graph Convolutional Networks on Node Classification",
+      "authors": ["Yu Rong", "Wenbing Huang", "Tingyang Xu", "Junzhou Huang"],
+      "abstract": "The authors release the code at https://github.com/DropEdge/DropEdge."
+    },
+    "expected_repository": "DropEdge/DropEdge",
+    "candidates": [
+      {
+        "full_name": "DropEdge/DropEdge",
+        "description": "PyTorch implementation of DropEdge: Towards Deep Graph Convolutional Networks on Node Classification",
+        "stars": 810,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "spiral-vs-benchmark",
+    "source": "https://link.springer.com/article/10.1007/s10994-026-07134-7",
+    "paper": {
+      "paper_id": 2,
+      "source": "springer",
+      "source_id": "10.1007/s10994-026-07134-7",
+      "title": "SPIRAL: A Novel Time Series to Image (TS2I) Transformation Method for Vision-Based Anomaly Detection",
+      "authors": ["Mateusz Smendowski", "Kamil Faber", "Piotr Nawrocki", "Nathalie Japkowicz", "Roberto Corizzo"],
+      "doi": "10.1007/s10994-026-07134-7",
+      "abstract": "Our implementation is available at https://github.com/Smendowski/SPIRAL."
+    },
+    "expected_repository": "Smendowski/SPIRAL",
+    "candidates": [
+      {
+        "full_name": "TheDatumOrg/TSB-AD",
+        "description": "Time series anomaly detection benchmark and evaluation framework",
+        "mention_url": "https://link.springer.com/article/10.1007/s10994-026-07134-7",
+        "stars": 1400,
+        "label": "unrelated"
+      },
+      {
+        "full_name": "Smendowski/SPIRAL",
+        "description": "SPIRAL: A Novel Time Series to Image (TS2I) Transformation Method for Vision-Based Anomaly Detection",
+        "stars": 42,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "publisher-navigation-link",
+    "source": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0134254",
+    "paper": {
+      "paper_id": 3,
+      "source": "plos",
+      "source_id": "10.1371/journal.pone.0134254",
+      "title": "Fast, Simple and Accurate Handwritten Digit Classification by Training Shallow Neural Network Classifiers with the Extreme Learning Machine Algorithm",
+      "authors": ["Mark D. McDonnell"],
+      "doi": "10.1371/journal.pone.0134254"
+    },
+    "expected_repository": null,
+    "candidates": [
+      {
+        "full_name": "PLOS/plos-thesaurus",
+        "description": "PLOS Subject Area Thesaurus",
+        "mention_url": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0134254",
+        "stars": 120,
+        "label": "unrelated"
+      }
+    ]
+  },
+  {
+    "id": "gat-vs-unofficial-port",
+    "source": "https://petar-v.com/GAT/",
+    "paper": {
+      "paper_id": 4,
+      "source": "arxiv",
+      "source_id": "1710.10903",
+      "title": "Graph Attention Networks",
+      "authors": ["Petar Veličković", "Guillem Cucurull", "Arantxa Casanova", "Adriana Romero", "Pietro Liò", "Yoshua Bengio"],
+      "supplementary_urls": ["https://github.com/PetarV-/GAT"]
+    },
+    "expected_repository": "PetarV-/GAT",
+    "candidates": [
+      {
+        "full_name": "diegoantognini/pyGAT",
+        "description": "Independent PyTorch port of Graph Attention Networks",
+        "stars": 2600,
+        "label": "third_party"
+      },
+      {
+        "full_name": "PetarV-/GAT",
+        "description": "Graph Attention Networks, author implementation in TensorFlow",
+        "stars": 2200,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "gcn-kipf-vs-port",
+    "source": "https://arxiv.org/abs/1609.02907",
+    "paper": {
+      "paper_id": 5,
+      "source": "arxiv",
+      "source_id": "1609.02907",
+      "title": "Semi-Supervised Classification with Graph Convolutional Networks",
+      "authors": ["Thomas N. Kipf", "Max Welling"],
+      "doi": "10.48550/arXiv.1609.02907",
+      "abstract": "Code is available at https://github.com/tkipf/gcn."
+    },
+    "expected_repository": "tkipf/gcn",
+    "candidates": [
+      {
+        "full_name": "tkipf/pygcn",
+        "description": "Graph Convolutional Networks in PyTorch",
+        "stars": 4900,
+        "label": "third_party"
+      },
+      {
+        "full_name": "tkipf/gcn",
+        "description": "Implementation of Semi-Supervised Classification with Graph Convolutional Networks in TensorFlow",
+        "readme_text": "Semi-Supervised Classification with Graph Convolutional Networks (10.48550/arXiv.1609.02907)",
+        "stars": 4100,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "graphsage-vs-third-party",
+    "source": "https://arxiv.org/abs/1706.02216",
+    "paper": {
+      "paper_id": 6,
+      "source": "arxiv",
+      "source_id": "1706.02216",
+      "title": "Inductive Representation Learning on Large Graphs",
+      "authors": ["William L. Hamilton", "Rex Ying", "Jure Leskovec"],
+      "doi": "10.48550/arXiv.1706.02216",
+      "abstract": "Our reference implementation is hosted at https://github.com/williamleif/GraphSAGE."
+    },
+    "expected_repository": "williamleif/GraphSAGE",
+    "candidates": [
+      {
+        "full_name": "twjiang/graphSAGE-pytorch",
+        "description": "Unofficial PyTorch implementation of GraphSAGE",
+        "stars": 1900,
+        "label": "third_party"
+      },
+      {
+        "full_name": "williamleif/GraphSAGE",
+        "description": "Inductive Representation Learning on Large Graphs",
+        "stars": 1500,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "lora-official-vs-wrapper",
+    "source": "https://arxiv.org/abs/2106.09685",
+    "paper": {
+      "paper_id": 7,
+      "source": "arxiv",
+      "source_id": "2106.09685",
+      "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+      "authors": ["Edward J. Hu", "Yelong Shen", "Phillip Wallis", "Zeyuan Allen-Zhu"],
+      "doi": "10.48550/arXiv.2106.09685",
+      "abstract": "We release our implementation at https://github.com/microsoft/LoRA."
+    },
+    "expected_repository": "microsoft/LoRA",
+    "candidates": [
+      {
+        "full_name": "huggingface/peft",
+        "description": "Parameter-Efficient Fine-Tuning methods for transformers",
+        "mention_url": "https://arxiv.org/abs/2106.09685",
+        "stars": 18000,
+        "label": "unrelated"
+      },
+      {
+        "full_name": "microsoft/LoRA",
+        "description": "Code for LoRA: Low-Rank Adaptation of Large Language Models",
+        "stars": 12500,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "flashattention-official-vs-blog-clone",
+    "source": "https://arxiv.org/abs/2205.14135",
+    "paper": {
+      "paper_id": 8,
+      "source": "arxiv",
+      "source_id": "2205.14135",
+      "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+      "authors": ["Tri Dao", "Daniel Y. Fu", "Stefano Ermon", "Atri Rudra", "Christopher Ré"],
+      "doi": "10.48550/arXiv.2205.14135",
+      "abstract": "Code is publicly available at https://github.com/Dao-AILab/flash-attention."
+    },
+    "expected_repository": "Dao-AILab/flash-attention",
+    "candidates": [
+      {
+        "full_name": "lucidrains/flash-attention-minimal",
+        "description": "Minimal toy reimplementation of flash attention",
+        "stars": 3200,
+        "label": "third_party"
+      },
+      {
+        "full_name": "Dao-AILab/flash-attention",
+        "description": "Fast and memory-efficient exact attention (FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness)",
+        "stars": 15000,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "attention-no-official-link",
+    "source": "https://arxiv.org/abs/1706.03762",
+    "paper": {
+      "paper_id": 9,
+      "source": "arxiv",
+      "source_id": "1706.03762",
+      "title": "Attention Is All You Need",
+      "authors": ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar", "Jakob Uszkoreit"],
+      "doi": "10.48550/arXiv.1706.03762"
+    },
+    "expected_repository": null,
+    "candidates": [
+      {
+        "full_name": "jadore801120/attention-is-all-you-need-pytorch",
+        "description": "A PyTorch implementation of the Transformer model",
+        "stars": 9200,
+        "label": "third_party"
+      }
+    ]
+  },
+  {
+    "id": "ddpm-official-vs-pytorch-port",
+    "source": "https://arxiv.org/abs/2006.11239",
+    "paper": {
+      "paper_id": 10,
+      "source": "arxiv",
+      "source_id": "2006.11239",
+      "title": "Denoising Diffusion Probabilistic Models",
+      "authors": ["Jonathan Ho", "Ajay Jain", "Pieter Abbeel"],
+      "doi": "10.48550/arXiv.2006.11239",
+      "abstract": "Our code is available at https://github.com/hojonathanho/diffusion."
+    },
+    "expected_repository": "hojonathanho/diffusion",
+    "candidates": [
+      {
+        "full_name": "lucidrains/denoising-diffusion-pytorch",
+        "description": "Implementation of Denoising Diffusion Probabilistic Models in PyTorch",
+        "stars": 9500,
+        "label": "third_party"
+      },
+      {
+        "full_name": "hojonathanho/diffusion",
+        "description": "Denoising Diffusion Probabilistic Models",
+        "stars": 3200,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "mamba-official-vs-minimal",
+    "source": "https://arxiv.org/abs/2312.00752",
+    "paper": {
+      "paper_id": 11,
+      "source": "arxiv",
+      "source_id": "2312.00752",
+      "title": "Mamba: Linear-Time Sequence Modeling with Selective State Spaces",
+      "authors": ["Albert Gu", "Tri Dao"],
+      "doi": "10.48550/arXiv.2312.00752",
+      "abstract": "Model code and pre-trained checkpoints are open-sourced at https://github.com/state-spaces/mamba."
+    },
+    "expected_repository": "state-spaces/mamba",
+    "candidates": [
+      {
+        "full_name": "johnma2006/mamba-minimal",
+        "description": "Simple, minimal implementation of the Mamba architecture in one file of PyTorch",
+        "stars": 4100,
+        "label": "third_party"
+      },
+      {
+        "full_name": "state-spaces/mamba",
+        "description": "Mamba: Linear-Time Sequence Modeling with Selective State Spaces",
+        "stars": 13500,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "doi-and-title-author-repo",
+    "source": "https://arxiv.org/abs/2010.11929",
+    "paper": {
+      "paper_id": 12,
+      "source": "arxiv",
+      "source_id": "2010.11929",
+      "title": "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+      "authors": ["Alexey Dosovitskiy", "Lucas Beyer", "Alexander Kolesnikov"],
+      "doi": "10.48550/arXiv.2010.11929"
+    },
+    "expected_repository": "google-research/vision_transformer",
+    "candidates": [
+      {
+        "full_name": "lucidrains/vit-pytorch",
+        "description": "Implementation of Vision Transformer in PyTorch",
+        "stars": 21000,
+        "label": "third_party"
+      },
+      {
+        "full_name": "google-research/vision_transformer",
+        "description": "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale",
+        "readme_text": "Official JAX/Flax code for An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale (10.48550/arXiv.2010.11929).",
+        "stars": 11500,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "closed-source-paper-with-survey-distractor",
+    "source": "https://arxiv.org/abs/2303.08774",
+    "paper": {
+      "paper_id": 13,
+      "source": "arxiv",
+      "source_id": "2303.08774",
+      "title": "GPT-4 Technical Report",
+      "authors": ["OpenAI"],
+      "doi": "10.48550/arXiv.2303.08774"
+    },
+    "expected_repository": null,
+    "candidates": [
+      {
+        "full_name": "awesome-llm/awesome-gpt4-papers",
+        "description": "Curated list of resources and papers related to GPT-4",
+        "mention_url": "https://arxiv.org/abs/2303.08774",
+        "stars": 6500,
+        "label": "unrelated"
+      }
+    ]
+  },
+  {
+    "id": "rag-lewis-vs-framework",
+    "source": "https://arxiv.org/abs/2005.11401",
+    "paper": {
+      "paper_id": 14,
+      "source": "arxiv",
+      "source_id": "2005.11401",
+      "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "authors": ["Patrick Lewis", "Ethan Perez", "Aleksandra Piktus"],
+      "doi": "10.48550/arXiv.2005.11401"
+    },
+    "expected_repository": null,
+    "candidates": [
+      {
+        "full_name": "langchain-ai/langchain",
+        "description": "Build context-aware reasoning applications",
+        "mention_url": "https://arxiv.org/abs/2005.11401",
+        "stars": 95000,
+        "label": "unrelated"
+      }
+    ]
+  },
+  {
+    "id": "dpo-official-vs-trl",
+    "source": "https://arxiv.org/abs/2305.18290",
+    "paper": {
+      "paper_id": 15,
+      "source": "arxiv",
+      "source_id": "2305.18290",
+      "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model",
+      "authors": ["Rafael Rafailov", "Archit Sharma", "Eric Mitchell", "Stefano Ermon"],
+      "doi": "10.48550/arXiv.2305.18290",
+      "abstract": "Our implementation is available at https://github.com/eric-mitchell/direct-preference-optimization."
+    },
+    "expected_repository": "eric-mitchell/direct-preference-optimization",
+    "candidates": [
+      {
+        "full_name": "huggingface/trl",
+        "description": "Train transformer language models with reinforcement learning",
+        "mention_url": "https://arxiv.org/abs/2305.18290",
+        "stars": 11000,
+        "label": "unrelated"
+      },
+      {
+        "full_name": "eric-mitchell/direct-preference-optimization",
+        "description": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model",
+        "stars": 2400,
+        "label": "official"
+      }
+    ]
+  },
+  {
+    "id": "react-prompting-official-vs-clone",
+    "source": "https://arxiv.org/abs/2210.03629",
+    "paper": {
+      "paper_id": 16,
+      "source": "arxiv",
+      "source_id": "2210.03629",
+      "title": "ReAct: Synergizing Reasoning and Acting in Language Models",
+      "authors": ["Shunyu Yao", "Jeffrey Zhao", "Dian Yu", "Nan Du"],
+      "doi": "10.48550/arXiv.2210.03629",
+      "abstract": "Code is released at https://github.com/ysymyth/ReAct."
+    },
+    "expected_repository": "ysymyth/ReAct",
+    "candidates": [
+      {
+        "full_name": "community/react-agent-demo",
+        "description": "Simple ReAct prompting demo notebook",
+        "stars": 1600,
+        "label": "third_party"
+      },
+      {
+        "full_name": "ysymyth/ReAct",
+        "description": "ReAct: Synergizing Reasoning and Acting in Language Models",
+        "stars": 3100,
+        "label": "official"
+      }
+    ]
+  }
+]
