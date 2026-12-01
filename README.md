@@ -106,18 +106,72 @@ MNIST 与依赖镜像，再在断网容器中训练和独立评估；首次准�
 
 ```text
 src/module_agent/
-├── literature/       论文检索、筛选、方法画像
-├── code/             仓库发现、可信度评分、复现产物
-├── validation/       静态检查和受控沙箱验证
-├── experiments/      显式授权的实验计划、隔离执行和结果收集
-├── supervision/      Supervisor 决策与观察记录
-├── workflow/         纯 Python + PG 状态机、暂停、幂等恢复与沙箱自愈
-├── mcp/              零中间件 stdio MCP Server（科研工具直连 IDE）
-├── venue_catalog/    会议期刊及 CCF/ICORE 评级
-├── bootstrap/        依赖注入和对象组装
-├── shared/           数据库、消息、缓存和外部客户端
-├── api/              FastAPI 中间件、健康检查和异常处理
-└── cli/              Worker 与运维命令入口
+├── main.py                                  FastAPI 应用入口与路由装配
+├── literature/                              文献检索、质量筛选与人工选文（DDD 分层）
+│   ├── domain/                              Paper、SearchRequest、Selection、事件与端口契约
+│   ├── application/                         LiteratureAgent、检索去重、选文确认/换选（selection.py）
+│   ├── adapters/
+│   │   ├── sources/                         OpenAlex、Semantic Scholar、Crossref 撤稿核验
+│   │   ├── llm/                             Qwen 查询规划、相关性重排、方法画像抽取
+│   │   ├── database/                        Paper/Run/Selection 仓储与 Outbox 事务表
+│   │   └── messaging/                       RabbitMQ 队列、完成事件发布/消费与死信消费
+│   ├── workers/                             search / outbox / completion / dead_letter Worker
+│   └── api/                                 检索、任务启停、选文与同任务换选接口
+├── code/                                    官方代码归因、克隆固定与降级复现
+│   ├── domain/                              CodeArtifact、RepositoryCandidate、GitHub 链接解析
+│   ├── application/
+│   │   ├── discovery.py                     共享 4 步引擎（发现→评分→补证→弃选，Code/MCP 共用）
+│   │   ├── scoring.py                       可解释证据权重打分、BibTeX 封顶与否定声明过滤
+│   │   ├── harness.py                       BoundedRepositoryEvidenceHarness 有界证据补查
+│   │   └── agent.py                         CodeAgent（拉仓固定 commit 或按需生成复现原型）
+│   ├── adapters/                            PDF/落地页抓链、GitHub API、Git 克隆、工作区预算、Qwen 复现
+│   ├── workers/                             code / completion / dead_letter Worker
+│   └── api/                                 CodeRun 查询接口
+├── validation/                              分级代码校验与受控沙箱执行
+│   ├── domain/                              ValidationPolicy、SandboxValidationOptions、ValidationReport
+│   ├── application/                         ValidationAgent、只读静态检查器、状态裁决与持久化运行
+│   ├── adapters/                            Docker 只读断网限配额沙箱（docker.py）、文件/Git 扫描
+│   └── api/                                 ValidationRun 查询接口
+├── workflow/                                核心编排与状态持久化（v2 纯 Python 引擎）
+│   ├── graph.py                             ModuleBuildWorkflow 纯 Python 异步状态机驱动器
+│   ├── service.py                           启停、恢复、按需后置验证、同任务换选与结果读取
+│   ├── coordinator.py                       文献/选文/工作流跨领域协调器
+│   ├── state_store.py                       WorkflowStateStore 抽象与内存实现
+│   ├── repair.py                            ValidationRepairLoop 有界修复闭环与环境故障分类
+│   ├── result.py                            ModuleBuildResult 与独立交付结果（WorkflowDeliveryOutcome）
+│   ├── report.py                            单文件可审阅 Markdown 验证报告生成器
+│   ├── lifecycle_service.py                 超时、取消、断点续跑与换选重开生命周期管理
+│   ├── adapters/database/                   PG JSONB 状态表 + Advisory Lock 与节点观测仓储
+│   └── api/                                 /workflow/runs/{id}/result、/validate、/report.md 等接口
+├── supervision/                             Supervisor 路由裁决与故障分类
+│   ├── application/                         SupervisorAgent、规则/Shadow/Guarded 策略与失败分类器
+│   ├── adapters/                            Jev 顾问与观测落库
+│   └── api/                                 决策观测统计接口
+├── mcp/                                     零中间件独立 MCP Server
+│   ├── server.py                            stdio MCP 协议服务封装
+│   └── tools.py                             4 个标准化科研工具（共享 discovery.py 发现引擎）
+├── experiments/                             显式授权的隔离实验计划、Docker 执行与结果收集
+├── venue_catalog/                           CCF / ICORE 顶会期刊评级库、Redis 缓存与名称归一化
+├── bootstrap/                               依赖注入与装配
+│   ├── api_dependencies.py                  FastAPI 依赖装配（显式注入 RepairLoop 等）
+│   ├── worker_factories.py                  各异步 Worker 装配工厂
+│   ├── workflow_store.py                    PostgreSQL 状态存储装配
+│   └── factories/                           各 Agent 与 LLM/规则组件工厂
+├── shared/                                  跨领域基础设施
+│   ├── database/                            SQLAlchemy Async 引擎与会话管理
+│   ├── messaging/                           RabbitMQ 连接管理与死信重放
+│   ├── cache/                               Redis 客户端
+│   ├── llm/                                 Qwen 客户端、调用观测与 Token 统计
+│   ├── http/                                熔断器、限流器与指数退避重试
+│   └── config.py / resources.py / redaction.py  配置、本机资源探测与敏感信息脱敏
+├── api/                                     FastAPI 网关与 Web 工作台
+│   ├── auth.py / rate_limit.py / audit.py   鉴权、限流、审计与 Prometheus 指标
+│   ├── health.py / resources.py             存活/就绪探针与资源预算准入
+│   └── workbench_assets/                    前端工作台静态资源（HTML/CSS/MJS）
+└── cli/                                     进程入口与运维命令
+    ├── run_mcp_server.py                    stdio MCP Server 启动入口
+    ├── run_*_worker.py                      文献/代码/完成/死信/恢复/实验 Worker 入口
+    └── import_* / cleanup_* / release_acceptance.py  评级导入、工作区清理与发布验收 CLI
 ```
 
 主要技术：
