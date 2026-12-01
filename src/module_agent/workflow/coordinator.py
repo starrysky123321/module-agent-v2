@@ -170,3 +170,13 @@ class ModuleWorkflowCoordinator:
             )
         await self.workflow_service.resume_paper_selection(run_id, request)
         return selection
+
+    async def reselect_papers(
+        self,
+        run_id: int,
+        request: PaperSelectionRequest,
+    ) -> PaperSelection:
+        """Update paper selection on a finished run and re-run from CODE."""
+        selection = await self.selection_service.update_selection(run_id, request)
+        await self.workflow_service.reselect_papers(run_id, request)
+        return selection

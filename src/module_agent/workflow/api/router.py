@@ -3,12 +3,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path
 from fastapi.responses import PlainTextResponse
 
+from module_agent.api.resources import admit_requested_resource_budget
 from module_agent.bootstrap.api_dependencies import (
     get_module_workflow_service,
     get_workflow_node_execution_repository,
 )
 from module_agent.shared.exceptions import WorkflowResultNotReadyError
-from module_agent.workflow.domain import WorkflowStatus
+from module_agent.workflow.domain import (
+    WorkflowOnDemandValidationRequest,
+    WorkflowStatus,
+)
 from module_agent.workflow.report import render_verification_report_markdown
 from module_agent.workflow.result import ModuleBuildResult
 from module_agent.workflow.service import ModuleWorkflowService
@@ -87,6 +91,23 @@ async def get_module_build_result(
 ) -> ModuleBuildResult:
     """获取对应记录。"""
     return await workflow_service.get_result(run_id)
+
+
+@workflow_router.post(
+    "/runs/{run_id}/validate",
+    response_model=ModuleBuildResult,
+)
+async def validate_workflow_papers_on_demand(
+    run_id: Annotated[int, Path(gt=0)],
+    request: WorkflowOnDemandValidationRequest,
+    workflow_service: Annotated[
+        ModuleWorkflowService,
+        Depends(get_module_workflow_service),
+    ],
+) -> ModuleBuildResult:
+    """在看完仓库与静态体检后，按需对指定论文运行沙箱或静态验证。"""
+    await admit_requested_resource_budget(request.validation_policy)
+    return await workflow_service.validate_completed_papers(run_id, request)
 
 
 @workflow_router.get(

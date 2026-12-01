@@ -62,6 +62,10 @@ class TransactionalPaperSelectionRepository:
         async with self.session_factory() as session, session.begin():
             return await SqlAlchemyPaperSelectionRepository(session).create(selection)
 
+    async def upsert(self, selection: PaperSelection) -> PaperSelection:
+        async with self.session_factory() as session, session.begin():
+            return await SqlAlchemyPaperSelectionRepository(session).upsert(selection)
+
 
 class TransactionalPaperRepository:
     """Load detached domain objects without retaining a workflow connection."""

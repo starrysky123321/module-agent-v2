@@ -1,9 +1,11 @@
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from module_agent.code.domain.artifact import CodeArtifact
 from module_agent.code.domain.jobs import ComputeTarget
+from module_agent.code.domain.request import CodePaperInput
 from module_agent.shared.context import observability_context
 from module_agent.shared.exceptions import (
     WorkflowAlreadyProgressedError,
@@ -16,7 +18,9 @@ from module_agent.shared.logging import logger
 from module_agent.validation.domain.report import ValidationReport
 from module_agent.validation.domain.request import (
     SandboxValidationOptions,
+    ValidationMode,
     ValidationPolicy,
+    ValidationRequest,
 )
 from module_agent.workflow.domain import (
     CodeCompletionSignal,
@@ -26,6 +30,7 @@ from module_agent.workflow.domain import (
     PaperSelectionInterrupt,
     PaperSelectionRequest,
     SupervisorStep,
+    WorkflowOnDemandValidationRequest,
     WorkflowStatus,
 )
 from module_agent.workflow.graph import ModuleBuildWorkflow
@@ -187,6 +192,85 @@ class ModuleWorkflowService:
                 else:
                     raise WorkflowNotWaitingForSelectionError(run_id)
                 return await self._finish_resume(run_id, snapshot)
+
+    async def reselect_papers(
+        self,
+        run_id: int,
+        request: PaperSelectionRequest,
+    ) -> ModuleGraphState:
+        """Replace paper selection on a finished workflow and re-run from CODE."""
+        validate_run_id(run_id)
+        async with self.state_store.lock(run_id) as writer:
+            snapshot = await writer.load()
+            if snapshot is None or snapshot.node is not WorkflowNode.FINISH:
+                raise WorkflowControlError(
+                    run_id,
+                    "paper reselection requires a finished workflow",
+                )
+            current_status = snapshot.state.get("status")
+            if current_status not in {
+                WorkflowStatus.COMPLETED.value,
+                WorkflowStatus.FAILED.value,
+            }:
+                raise WorkflowControlError(
+                    run_id,
+                    f"cannot reselect papers in {current_status} state",
+                )
+
+            with self._context(run_id, snapshot):
+                if self.lifecycle_service is not None:
+                    await self.lifecycle_service.reopen_for_reselection(run_id)
+
+                workspace = getattr(self.engine.code_agent, "workspace", None)
+                cleanup_run = getattr(workspace, "cleanup_run", None)
+                if callable(cleanup_run):
+                    cleanup_run(run_id)
+
+                updated_state = snapshot.state.copy()
+                attempts = dict(updated_state.get("attempts") or {})
+                if self.engine.code_run_service is not None:
+                    previous_code_runs = await self.engine.code_run_service.list_runs(
+                        run_id
+                    )
+                    max_saved = max(
+                        (run.attempt for run in previous_code_runs), default=0
+                    )
+                    attempts[SupervisorStep.CODE.value] = max(
+                        int(attempts.get(SupervisorStep.CODE.value, 0)),
+                        max_saved,
+                    )
+                updated_state["attempts"] = attempts
+
+                for stale_key in (
+                    "selected_papers",
+                    "code_artifacts",
+                    "validation_reports",
+                    "failure",
+                    "error",
+                    "code_run_id",
+                    "code_message_id",
+                    "validation_run_id",
+                    "supervisor_decision",
+                ):
+                    updated_state.pop(stale_key, None)
+
+                updated_state["selected_paper_ids"] = list(request.selected_paper_ids)
+                if request.code_requirements is not None:
+                    updated_state["code_requirements"] = request.code_requirements
+                updated_state["generate_reproduction_code"] = (
+                    request.generate_reproduction_code
+                )
+                updated_state["status"] = WorkflowStatus.PREPARING_CODE.value
+                updated_state["next_step"] = SupervisorStep.CODE.value
+
+                reopened_snapshot = WorkflowSnapshot(
+                    state=updated_state,
+                    node=WorkflowNode.CODE,
+                    accepted_code_run_id=None,
+                )
+                await writer.save(reopened_snapshot)
+                driven = await self.engine.drive(writer, reopened_snapshot)
+                return await self._finish_resume(run_id, driven)
 
     async def resume_literature_workflow(
         self,
@@ -437,6 +521,163 @@ class ModuleWorkflowService:
                 ),
             }
         )
+
+    async def validate_completed_papers(
+        self,
+        run_id: int,
+        request: WorkflowOnDemandValidationRequest,
+    ) -> ModuleBuildResult:
+        """Run on-demand static/sandbox validation (and optional repair) on a completed run."""
+        validate_run_id(run_id)
+        async with self.state_store.lock(run_id) as writer:
+            snapshot = await writer.load()
+            if (
+                snapshot is None
+                or snapshot.node is not WorkflowNode.FINISH
+                or snapshot.state.get("status") != WorkflowStatus.COMPLETED.value
+            ):
+                raise WorkflowControlError(
+                    run_id,
+                    "on-demand validation requires a completed workflow",
+                )
+
+            with self._context(run_id, snapshot):
+                state = snapshot.state
+                selected_ids = list(state.get("selected_paper_ids") or [])
+                selected_set = set(selected_ids)
+                target_ids = (
+                    list(request.paper_ids)
+                    if request.paper_ids is not None
+                    else selected_ids
+                )
+                if not target_ids or not set(target_ids).issubset(selected_set):
+                    raise ValueError(
+                        "Requested paper_ids must belong to the selected papers"
+                    )
+
+                existing_artifacts = [
+                    CodeArtifact.model_validate(item)
+                    for item in (state.get("code_artifacts") or [])
+                ]
+                existing_reports = [
+                    ValidationReport.model_validate(item)
+                    for item in (state.get("validation_reports") or [])
+                ]
+                artifacts_by_id = {a.paper_id: a for a in existing_artifacts}
+                target_artifacts = [artifacts_by_id[pid] for pid in target_ids]
+
+                validation_request = ValidationRequest(
+                    literature_run_id=run_id,
+                    artifacts=target_artifacts,
+                    policy=request.validation_policy,
+                    sandbox_options=request.sandbox_options,
+                    user_requirements=request.validation_requirements,
+                )
+
+                validation_run_id: int | None = state.get("validation_run_id")
+                validate_fn = self.engine.validation_agent.run
+                run_service = self.engine.validation_run_service
+                if run_service is not None:
+                    raw_trace = state.get("trace_id")
+                    trace_id = UUID(raw_trace) if raw_trace else uuid4()
+                    previous_runs = await run_service.list_runs(run_id)
+                    next_attempt = 1 + max(
+                        (run.attempt for run in previous_runs), default=0
+                    )
+
+                    async def _validate_and_persist(
+                        val_req: ValidationRequest,
+                    ) -> list[ValidationReport]:
+                        nonlocal next_attempt, validation_run_id
+                        validation_run = await run_service.execute(
+                            val_req,
+                            attempt=next_attempt,
+                            trace_id=trace_id,
+                        )
+                        next_attempt += 1
+                        validation_run_id = validation_run.id
+                        return validation_run.reports
+
+                    validate_fn = _validate_and_persist
+
+                new_reports = await validate_fn(validation_request)
+                updated_target_artifacts = list(validation_request.artifacts)
+
+                repair_loop = self.engine.repair_loop
+                if (
+                    repair_loop is not None
+                    and validation_request.policy.mode is ValidationMode.SANDBOX
+                    and validation_request.policy.max_repair_rounds > 0
+                ):
+                    papers_by_id = {
+                        paper.paper_id: paper
+                        for paper in (
+                            CodePaperInput.model_validate(item)
+                            for item in (state.get("selected_papers") or [])
+                        )
+                    }
+                    updated_target_artifacts, new_reports = await repair_loop.run(
+                        request=validation_request,
+                        papers_by_id=papers_by_id,
+                        initial_reports=new_reports,
+                        code_requirements=state.get("code_requirements"),
+                        validate_fn=validate_fn,
+                    )
+
+                merged_artifacts_by_id = {
+                    a.paper_id: a for a in existing_artifacts
+                }
+                for artifact in updated_target_artifacts:
+                    merged_artifacts_by_id[artifact.paper_id] = artifact
+                merged_artifacts = [
+                    merged_artifacts_by_id[pid] for pid in selected_ids
+                ]
+
+                merged_reports_by_id = {
+                    r.paper_id: r for r in existing_reports
+                }
+                for report in new_reports:
+                    merged_reports_by_id[report.paper_id] = report
+                merged_reports = [
+                    merged_reports_by_id[pid] for pid in selected_ids
+                ]
+
+                updated_state = state.copy()
+                updated_state["code_artifacts"] = [
+                    a.model_dump(mode="json") for a in merged_artifacts
+                ]
+                updated_state["validation_reports"] = [
+                    r.model_dump(mode="json") for r in merged_reports
+                ]
+                updated_state["validation_policy"] = (
+                    request.validation_policy.model_dump(mode="json")
+                )
+                updated_state["sandbox_options"] = (
+                    request.sandbox_options.model_dump(mode="json")
+                    if request.sandbox_options is not None
+                    else None
+                )
+                updated_state["validation_requirements"] = (
+                    request.validation_requirements
+                )
+                if validation_run_id is not None:
+                    updated_state["validation_run_id"] = validation_run_id
+
+                result = ModuleBuildResult.model_validate(
+                    {
+                        **updated_state,
+                        "validation_reports": merged_reports,
+                        "warnings": list(
+                            dict.fromkeys(
+                                warning
+                                for report in merged_reports
+                                for warning in report.warnings
+                            )
+                        ),
+                    }
+                )
+                await writer.save(replace(snapshot, state=updated_state))
+                return result
 
     async def cancel(self, run_id: int) -> ModuleWorkflowRun:
         validate_run_id(run_id)

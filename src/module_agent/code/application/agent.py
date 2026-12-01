@@ -116,6 +116,7 @@ class CodeAgent:
         code_requirements: str | None = None,
         *,
         literature_run_id: int | None = None,
+        generate_code: bool = True,
     ) -> CodeArtifact:
         """生成没有可信仓库时的结构化复现产物。"""
         plan = await self.planner.plan(paper, code_requirements=code_requirements)
@@ -124,7 +125,7 @@ class CodeAgent:
         file_manifest: list[str] = []
         warnings = list(plan.warnings)
         implementation = None
-        if self.reproduction_code_generator is not None:
+        if generate_code and self.reproduction_code_generator is not None:
             try:
                 implementation = (
                     await self.reproduction_code_generator.generate(
@@ -139,7 +140,11 @@ class CodeAgent:
                 warnings.append(
                     f"Candidate implementation generation failed: {message}"
                 )
-        if self.reproduction_builder is not None and literature_run_id is not None:
+        if (
+            generate_code
+            and self.reproduction_builder is not None
+            and literature_run_id is not None
+        ):
             try:
                 scaffold = await self.reproduction_builder.build(
                     self.workspace.reproduction_path(
@@ -254,6 +259,7 @@ class CodeAgent:
                     paper,
                     request.code_requirements,
                     literature_run_id=request.literature_run_id,
+                    generate_code=request.generate_reproduction_code,
                 )
             except Exception as exc:
                 artifact = CodeArtifact(

@@ -206,6 +206,42 @@ class ModuleWorkflowLifecycleService:
             raise WorkflowControlError(literature_run_id, "workflow changed while resuming")
         return result
 
+    async def reopen_for_reselection(
+        self,
+        literature_run_id: int,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> ModuleWorkflowRun:
+        """Reopen a completed or failed workflow to re-run from CODE after reselection."""
+        run = await self.get(literature_run_id)
+        if run.status not in {
+            ModuleWorkflowRunStatus.COMPLETED,
+            ModuleWorkflowRunStatus.FAILED,
+        }:
+            raise WorkflowControlError(
+                literature_run_id,
+                f"cannot reselect papers while workflow is in {run.status.value} state",
+            )
+        timeout = (
+            self.default_timeout_seconds
+            if timeout_seconds is None
+            else timeout_seconds
+        )
+        if timeout < 1:
+            raise ValueError("timeout_seconds must be positive")
+        now = datetime.now(timezone.utc)
+        reopened = ModuleWorkflowRun.model_validate(
+            {
+                **run.model_dump(),
+                "status": ModuleWorkflowRunStatus.RUNNING,
+                "deadline_at": now + timedelta(seconds=timeout),
+                "finished_at": None,
+                "selection_wait_started_at": None,
+                "error": None,
+            }
+        )
+        return await self.repository.save(reopened)
+
 
 _TERMINAL_STATUSES = frozenset(
     {

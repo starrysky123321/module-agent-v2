@@ -39,6 +39,17 @@ class SqlAlchemyPaperSelectionRepository:
         
         await self.session.refresh(result)   
         return self._to_domain(result)
+
+    async def upsert(self, selection: PaperSelection) -> PaperSelection:
+        """创建或更新同一任务的论文选择记录。"""
+        existing = await self.session.get(PaperSelectionModel, selection.run_id)
+        if existing is None:
+            return await self.create(selection)
+        existing.selected_paper_ids = list(selection.selected_paper_ids)
+        existing.code_requirements = selection.code_requirements
+        await self.session.flush()
+        await self.session.refresh(existing)
+        return self._to_domain(existing)
         
 
     @staticmethod

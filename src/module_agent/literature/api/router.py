@@ -119,6 +119,22 @@ async def selection(
     return await coordinator.confirm_paper_selection(run_id, request)
 
 
+@literature_router.post(
+    "/runs/{run_id}/selection/reselect",
+    response_model=PaperSelection,
+)
+async def reselect_papers(
+    run_id: int,
+    request: PaperSelectionRequest,
+    coordinator: Annotated[
+        ModuleWorkflowCoordinator,
+        Depends(get_module_workflow_coordinator),
+    ],
+) -> PaperSelection:
+    """在同一任务中换选或追加论文，并从代码阶段重新执行。"""
+    return await coordinator.reselect_papers(run_id, request)
+
+
 @literature_router.post("/search", response_model=LiteratureBundle)
 async def search(
     request: SearchRequest,

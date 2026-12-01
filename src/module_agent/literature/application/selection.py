@@ -64,5 +64,47 @@ class PaperSelectionService:
         saved = await self.paper_selection_repository.create(selection)
         logger.info("paper selection recorded | idempotency_key={}", key)
         return saved
+
+    async def update_selection(
+        self,
+        run_id: int,
+        request: PaperSelectionRequest,
+    ) -> PaperSelection:
+        """校验并更新已有任务的论文选择（用于同任务换选/追加）。"""
+        literature_run = await self.literature_run_repository.get_by_id(run_id)
+        request_paper_ids = request.selected_paper_ids
+
+        if not literature_run:
+            raise LiteratureRunNotFoundError(run_id)
+        if literature_run.status != LiteratureRunStatus.COMPLETED:
+            raise LiteratureRunStateError(run_id, "reselect papers")
+
+        papers = await self.literature_run_repository.get_run_papers(run_id)
+        task_paper_ids = [paper.paper_id for paper in papers]
+        invalid_paper_ids = [
+            paper_id
+            for paper_id in request_paper_ids
+            if paper_id not in task_paper_ids
+        ]
+        if invalid_paper_ids:
+            raise InvalidPaperSelectionError(run_id, invalid_paper_ids)
+        blocked = [
+            paper.paper_id
+            for paper in papers
+            if paper.paper_id in request_paper_ids
+            and paper.integrity is not None
+            and paper.integrity.blocked
+        ]
+        if blocked:
+            raise UnsafePaperSelectionError(run_id, blocked)
+
+        selection = PaperSelection(
+            run_id=run_id,
+            selected_paper_ids=request_paper_ids,
+            code_requirements=request.code_requirements,
+        )
+        saved = await self.paper_selection_repository.upsert(selection)
+        logger.info("paper selection updated | run_id={}", run_id)
+        return saved
             
             

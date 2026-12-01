@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 
 
 
@@ -58,3 +59,13 @@ class LocalCodeWorkspace:
         if not destination.is_relative_to(self.root):
             raise ValueError("Reproduction path escapes workspace root")
         return destination
+
+    def cleanup_run(self, literature_run_id: int) -> None:
+        """Remove stale workspace artifacts for a run before reselection."""
+        if type(literature_run_id) is not int or literature_run_id <= 0:
+            raise ValueError("literature_run_id must be a positive integer")
+        run_dir = (self.root / f"run-{literature_run_id}").resolve()
+        if not run_dir.is_relative_to(self.root) or run_dir == self.root:
+            raise ValueError("Run workspace path escapes workspace root")
+        if run_dir.exists():
+            shutil.rmtree(run_dir)

@@ -281,6 +281,7 @@ class ModuleBuildWorkflow:
                 if selection.code_requirements is not None
                 else state.get("code_requirements")
             ),
+            "generate_reproduction_code": selection.generate_reproduction_code,
             "status": WorkflowStatus.PREPARING_CODE.value,
             "next_step": SupervisorStep.CODE.value,
         }
@@ -446,6 +447,9 @@ class ModuleBuildWorkflow:
                 workspace_limit_mb=ValidationPolicy.model_validate(
                     state.get("validation_policy", {})
                 ).workspace_limit_mb,
+                generate_reproduction_code=bool(
+                    state.get("generate_reproduction_code", False)
+                ),
             )
 
             if self.code_job_queue is not None:

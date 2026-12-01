@@ -68,6 +68,8 @@ class CodeAgentRequest(BaseModel):
     code_requirements: Annotated[str, Field(max_length=5000)] | None = None
     # 本次任务全部代码产物的空间预算，MiB；随消息与 CodeRun 持久化。
     workspace_limit_mb: Annotated[int, Field(ge=128, le=65536)] | None = None
+    # 无官方仓时是否生成最小复现代码与骨架；内部直调保持默认 True 以兼容旧契约。
+    generate_reproduction_code: bool = True
 
     @field_validator("code_requirements", mode="before")
     @classmethod

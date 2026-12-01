@@ -60,6 +60,8 @@ class ModuleGraphState(TypedDict, total=False):
     selected_papers: list[dict[str, Any]]
     # 用户对代码产物的补充要求。
     code_requirements: str | None
+    # 无官方仓时是否自动生成最小复现原型代码与骨架（默认仅输出复现计划）。
+    generate_reproduction_code: bool
     # Code Agent 生成的产物列表。
     code_artifacts: list[dict[str, Any]]
     # Validation Agent 生成的报告列表。
@@ -100,6 +102,8 @@ class PaperSelectionRequest(BaseModel):
     selected_paper_ids: list[int]
     # 用户对代码产物的补充要求。
     code_requirements: str | None = None
+    # 无官方仓时是否自动生成最小复现原型代码与骨架（默认仅输出复现计划）。
+    generate_reproduction_code: bool = False
     
     @field_validator("selected_paper_ids")
     @classmethod
@@ -182,6 +186,29 @@ class ModuleWorkflowStartRequest(WorkflowValidationConfiguration):
         ge=1,
         le=86400,
     )
+
+
+class WorkflowOnDemandValidationRequest(WorkflowValidationConfiguration):
+    """在看完仓库与静态体检后，按需对指定论文触发沙箱/静态验证。"""
+
+    paper_ids: list[int] | None = None
+
+    @field_validator("paper_ids")
+    @classmethod
+    def validate_optional_paper_ids(
+        cls, value: list[int] | None
+    ) -> list[int] | None:
+        if value is None:
+            return None
+        if len(value) == 0:
+            raise ValueError("paper_ids cannot be empty when provided")
+        if len(value) > 20:
+            raise ValueError("paper_ids cannot exceed 20")
+        if len(set(value)) != len(value):
+            raise ValueError("paper_ids cannot be duplicate")
+        if any(paper_id <= 0 for paper_id in value):
+            raise ValueError("paper_ids must be positive")
+        return value
     
     
 class LiteratureWaitInterrupt(BaseModel):
