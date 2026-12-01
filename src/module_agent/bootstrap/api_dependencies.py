@@ -70,6 +70,7 @@ from module_agent.validation.adapters.database.repositories.run import (
 )
 from module_agent.supervision.application.agent import SupervisorAgent
 from module_agent.workflow.graph import ModuleBuildWorkflow
+from module_agent.workflow.repair import build_validation_repair_loop
 from module_agent.workflow.service import ModuleWorkflowService
 from module_agent.workflow.deletion import TaskDeletionService
 from module_agent.workflow.adapters.database.deletion import SqlAlchemyTaskDeletionRepository
@@ -547,6 +548,10 @@ def get_module_build_workflow(
         lifecycle_service=lifecycle_service,
         node_execution_recorder=node_execution_repository,
         code_job_queue=code_job_queue,
+        repair_loop=build_validation_repair_loop(
+            code_agent=code_agent,
+            validation_agent=validation_agent,
+        ),
     )
 
 def get_module_workflow_service(

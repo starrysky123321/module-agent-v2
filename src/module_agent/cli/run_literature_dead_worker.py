@@ -1,5 +1,8 @@
 import asyncio
 
+from module_agent.literature.adapters.messaging.completion_publisher import (
+    RabbitMQLiteratureCompletionPublisher,
+)
 from module_agent.literature.adapters.messaging.dead_letter_consumer import (
     RabbitMQLiteratureDeadConsumer,
 )
@@ -21,10 +24,14 @@ async def run_worker() -> None:
     consumer = RabbitMQLiteratureDeadConsumer(
         rabbitmq_connection_manager
     )
+    completion_publisher = RabbitMQLiteratureCompletionPublisher(
+        rabbitmq_connection_manager
+    )
     worker = LiteratureDeadWorker(
         consumer=consumer,
         session_factory=async_session_factory,
         run_service_factory=build_literature_run_service,
+        completion_publisher=completion_publisher,
     )
     try:
         await worker.run()

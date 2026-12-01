@@ -1,6 +1,9 @@
 import asyncio
 from pathlib import Path
 
+from module_agent.code.application.discovery import (
+    discover_and_score_repositories,
+)
 from module_agent.code.application.harness import BoundedRepositoryEvidenceHarness
 from module_agent.code.application.scoring import RepositoryScoringService
 from module_agent.code.domain.artifact import (
@@ -8,7 +11,6 @@ from module_agent.code.domain.artifact import (
     CodeArtifact,
     CodeArtifactOrigin,
     CodeArtifactStatus,
-    HarnessStepRecord,
     RepositoryAbstentionReason,
 )
 from module_agent.code.domain.ports import (
@@ -236,19 +238,17 @@ class CodeAgent:
         paper: CodePaperInput,
     ) -> CodeArtifact:
         """搜索并评分候选，决定获取仓库还是生成复现计划。"""
-        candidates = await self.searcher.search(paper, limit=self.search_limit)
-        scored_candidates = self.scorer.score_many(paper, candidates)
-        harness_trace: list[HarnessStepRecord] = []
-        if self.evidence_harness is not None:
-            scored_candidates, harness_trace = await self.evidence_harness.run(
-                paper,
-                scored_candidates,
-                self.scorer,
-                self.confidence_threshold,
-                search_limit=self.search_limit,
-            )
-        best = scored_candidates[0] if scored_candidates else None
-        if best is None or best.confidence < self.confidence_threshold:
+        discovery = await discover_and_score_repositories(
+            paper,
+            searcher=self.searcher,
+            scorer=self.scorer,
+            confidence_threshold=self.confidence_threshold,
+            search_limit=self.search_limit,
+            evidence_harness=self.evidence_harness,
+        )
+        harness_trace = discovery.harness_trace
+        best = discovery.best_candidate
+        if not discovery.trusted_found or best is None:
             try:
                 artifact = await self._build_reproduction_artifact(
                     paper,
@@ -262,7 +262,10 @@ class CodeAgent:
                     status=CodeArtifactStatus.FAILED,
                     error=redact_sensitive_text(str(exc).strip() or type(exc).__name__),
                 )
-            artifact.abstention_reason = RepositoryAbstentionReason.INSUFFICIENT_EVIDENCE
+            artifact.abstention_reason = (
+                discovery.abstention_reason
+                or RepositoryAbstentionReason.INSUFFICIENT_EVIDENCE
+            )
             artifact.evidence_harness_trace = harness_trace
             artifact.warnings.append(
                 f"insufficient_evidence: No repository candidate met the "
@@ -275,9 +278,7 @@ class CodeAgent:
             return artifact
 
         fetch_warnings: list[str] = []
-        for candidate in scored_candidates:
-            if candidate.confidence < self.confidence_threshold:
-                break
+        for candidate in discovery.trusted_candidates:
             try:
                 artifact = await self._build_repository_artifact(
                     literature_run_id=request.literature_run_id,

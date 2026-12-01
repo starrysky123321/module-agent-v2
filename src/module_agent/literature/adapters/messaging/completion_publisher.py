@@ -31,12 +31,26 @@ class RabbitMQLiteratureCompletionPublisher:
         self.queue_name = queue_name.strip()
         self.dead_queue_name = dead_queue_name.strip()
 
-    async def publish(self, run_id: int, *, job_message_id: str | None = None) -> str:
+    async def publish(
+        self,
+        run_id: int,
+        *,
+        job_message_id: str | None = None,
+        failed: bool = False,
+        error: str | None = None,
+        failure_category: str | None = None,
+    ) -> str:
         """发布对应消息。"""
         if type(run_id) is not int or run_id <= 0:
             raise ValueError("run_id must be a positive integer")
 
-        event = LiteratureCompletedEvent(run_id=run_id, job_message_id=job_message_id)
+        event = LiteratureCompletedEvent(
+            run_id=run_id,
+            job_message_id=job_message_id,
+            failed=failed,
+            error=error,
+            failure_category=failure_category,
+        )
         message_id = uuid4().hex
         connection = await self.connection_manager.get_connection()
 

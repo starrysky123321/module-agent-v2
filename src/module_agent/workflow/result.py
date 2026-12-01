@@ -1,7 +1,8 @@
+from enum import StrEnum
 from module_agent.code.domain.artifact import CodeArtifact
 from module_agent.code.domain.request import CodePaperInput
 from module_agent.supervision.domain import WorkflowFailure
-from module_agent.validation.domain import ValidationReport
+from module_agent.validation.domain import ValidationReport, ValidationStatus
 from module_agent.validation.domain.request import ValidationPolicy
 from module_agent.workflow.domain import (
     SupervisorStep,
@@ -16,14 +17,26 @@ from pydantic import BaseModel, Field, model_validator
 PositiveAttempt = Annotated[int, Field(ge=1)]
 
 
+class WorkflowDeliveryOutcome(StrEnum):
+    """Distinguish workflow lifecycle completion from artifact acceptance."""
+
+    PASSED = "passed"
+    PARTIAL = "partial"
+    ALL_FAILED = "all_failed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class ModuleBuildResult(BaseModel):
     """表示一次处理结果。"""
     # 关联的文献任务 ID。
     literature_run_id: Annotated[int, Field(gt=0)]
     # 跨服务追踪 ID。
     trace_id: UUID | None = None
-    # 当前处理状态。
+    # 当前处理状态（流程生命周期）。
     status: WorkflowStatus
+    # 面向调用方的产物验收结果（与流程生命周期解耦）。
+    delivery_outcome: WorkflowDeliveryOutcome | None = None
     # 从工作流状态读取的实际执行策略与资源预算；旧任务可能没有。
     validation_policy: ValidationPolicy | None = None
 
@@ -130,4 +143,25 @@ class ModuleBuildResult(BaseModel):
                     "Cancelled result cannot contain a failure"
                 )
 
+        expected_outcome = self._compute_delivery_outcome()
+        if self.delivery_outcome is None:
+            self.delivery_outcome = expected_outcome
+        elif self.delivery_outcome is not expected_outcome:
+            raise ValueError(
+                f"Delivery outcome {self.delivery_outcome.value!r} does not match "
+                f"expected outcome {expected_outcome.value!r}"
+            )
+
         return self
+
+    def _compute_delivery_outcome(self) -> WorkflowDeliveryOutcome:
+        if self.status is WorkflowStatus.FAILED:
+            return WorkflowDeliveryOutcome.FAILED
+        if self.status is WorkflowStatus.CANCELLED:
+            return WorkflowDeliveryOutcome.CANCELLED
+        statuses = [report.status for report in self.validation_reports]
+        if all(status is ValidationStatus.PASSED for status in statuses):
+            return WorkflowDeliveryOutcome.PASSED
+        if all(status is ValidationStatus.FAILED for status in statuses):
+            return WorkflowDeliveryOutcome.ALL_FAILED
+        return WorkflowDeliveryOutcome.PARTIAL

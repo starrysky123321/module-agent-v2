@@ -25,6 +25,14 @@ class LiteratureCompletionWorker:
 
     async def _handle(self, event: LiteratureCompletedEvent) -> None:
         try:
+            if event.failed:
+                await self.coordinator.fail_after_literature_exhaustion(
+                    event.run_id,
+                    job_message_id=event.job_message_id,
+                    error=event.error or "Literature job exceeded retry limit",
+                    failure_category=event.failure_category,
+                )
+                return
             await self.coordinator.resume_after_literature_completion(
                 event.run_id,
                 job_message_id=event.job_message_id,

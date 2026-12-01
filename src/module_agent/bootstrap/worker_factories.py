@@ -57,6 +57,7 @@ from module_agent.workflow.coordinator import (
 )
 from module_agent.literature.application.selection import PaperSelectionService
 from module_agent.workflow.graph import ModuleBuildWorkflow
+from module_agent.workflow.repair import build_validation_repair_loop
 from module_agent.bootstrap.factories.code_agent import build_code_agent
 from module_agent.bootstrap.factories.validation_agent import (
     build_validation_agent,
@@ -250,6 +251,10 @@ def build_module_workflow_coordinator(
             ),
         ),
         state_store=state_store,
+        repair_loop=build_validation_repair_loop(
+            code_agent=code_agent,
+            validation_agent=validation_agent,
+        ),
     )
     workflow_service = ModuleWorkflowService(engine, lifecycle_service)
 

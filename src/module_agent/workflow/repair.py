@@ -7,6 +7,8 @@ import tomllib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 
+from typing import cast
+
 from module_agent.code.domain.artifact import (
     CodeArtifact,
     CodeArtifactStatus,
@@ -21,6 +23,7 @@ from module_agent.shared.llm.call import capture_model_calls
 from module_agent.shared.redaction import redact_sensitive_text
 from module_agent.validation.application.agent import ValidationAgent
 from module_agent.validation.domain.report import (
+    ValidationCheckKind,
     ValidationCheckStatus,
     ValidationReport,
     ValidationStatus,
@@ -29,6 +32,95 @@ from module_agent.validation.domain.request import (
     ValidationMode,
     ValidationRequest,
 )
+
+
+CODE_REPAIRABLE_CHECK_KINDS: frozenset[ValidationCheckKind] = frozenset(
+    {
+        ValidationCheckKind.SYNTAX,
+        ValidationCheckKind.IMPORT,
+        ValidationCheckKind.SMOKE_TEST,
+        ValidationCheckKind.PROJECT_TESTS,
+        ValidationCheckKind.DEPENDENCY_INSTALL,
+    }
+)
+
+_ENVIRONMENT_ERROR_MARKERS: tuple[str, ...] = (
+    "sandbox runner is not configured",
+    "docker daemon",
+    "cannot connect to the docker",
+    "docker executable",
+    "no such image",
+    "pull access denied",
+    "container runtime",
+    "sandbox unavailable",
+    "permission denied while trying to connect to the docker",
+)
+
+
+def is_environment_failure(report: ValidationReport) -> bool:
+    """Return True when the failure stems from sandbox/environment setup, not code."""
+    failed_checks = [
+        check
+        for check in report.checks
+        if check.status is ValidationCheckStatus.FAILED
+    ]
+    if not failed_checks:
+        text = (report.error or "").casefold()
+        return any(marker in text for marker in _ENVIRONMENT_ERROR_MARKERS)
+
+    if any(check.kind not in CODE_REPAIRABLE_CHECK_KINDS for check in failed_checks):
+        return True
+
+    for check in failed_checks:
+        parts = [check.summary]
+        for key in ("stderr", "stdout", "error"):
+            val = check.details.get(key)
+            if isinstance(val, str):
+                parts.append(val)
+        combined = " ".join(parts).casefold()
+        if any(marker in combined for marker in _ENVIRONMENT_ERROR_MARKERS):
+            return True
+    return False
+
+
+def is_repair_succeeded(
+    report: ValidationReport,
+    *,
+    required_check_kinds: frozenset[ValidationCheckKind],
+) -> bool:
+    """Require non-failed report AND every previously failed code check to pass."""
+    if report.status is ValidationStatus.FAILED:
+        return False
+    if not required_check_kinds:
+        return report.status is ValidationStatus.PASSED
+    passed_kinds = {
+        check.kind
+        for check in report.checks
+        if check.status is ValidationCheckStatus.PASSED
+    }
+    return required_check_kinds.issubset(passed_kinds)
+
+
+def build_validation_repair_loop(
+    *,
+    code_agent: object,
+    validation_agent: ValidationAgent,
+) -> ValidationRepairLoop | None:
+    """Explicitly assemble ValidationRepairLoop when repairer & updater are present."""
+    repairer = getattr(code_agent, "reproduction_code_generator", None)
+    updater = getattr(code_agent, "reproduction_builder", None)
+    if (
+        repairer is not None
+        and updater is not None
+        and callable(getattr(repairer, "repair", None))
+        and callable(getattr(updater, "update_implementation", None))
+    ):
+        return ValidationRepairLoop(
+            validation_agent=validation_agent,
+            repairer=cast(ReproductionCodeRepairer, repairer),
+            updater=cast(ReproductionImplementationUpdater, updater),
+        )
+    return None
 
 
 def extract_failure_feedback(
@@ -150,6 +242,9 @@ class ValidationRepairLoop:
         validate_fn: Callable[
             [ValidationRequest], Awaitable[list[ValidationReport]]
         ] | None = None,
+        on_round_complete: Callable[
+            [CodeArtifact, ValidationReport, int], Awaitable[None]
+        ] | None = None,
     ) -> tuple[list[CodeArtifact], list[ValidationReport]]:
         """Run bounded verify-fix rounds for eligible failed artifacts."""
         if (
@@ -181,6 +276,7 @@ class ValidationRepairLoop:
                 code_requirements=code_requirements,
                 should_stop=should_stop,
                 validate_fn=validate_fn or self.validation_agent.run,
+                on_round_complete=on_round_complete,
             )
             updated_artifacts.append(repaired_artifact)
             updated_reports.append(repaired_report)
@@ -214,6 +310,9 @@ class ValidationRepairLoop:
         validate_fn: Callable[
             [ValidationRequest], Awaitable[list[ValidationReport]]
         ],
+        on_round_complete: Callable[
+            [CodeArtifact, ValidationReport, int], Awaitable[None]
+        ] | None = None,
     ) -> tuple[CodeArtifact, ValidationReport]:
         assert artifact.local_path is not None
         assert artifact.reproduction_plan is not None
@@ -226,6 +325,12 @@ class ValidationRepairLoop:
         llm_metrics = list(artifact.llm_metrics)
         warnings = list(artifact.warnings)
         previous_signature: str | None = None
+        required_check_kinds = frozenset(
+            check.kind
+            for check in report.checks
+            if check.status is ValidationCheckStatus.FAILED
+            and check.kind in CODE_REPAIRABLE_CHECK_KINDS
+        )
 
         for round_num in range(1, request.policy.max_repair_rounds + 1):
             if should_stop is not None and await should_stop():
@@ -235,6 +340,21 @@ class ValidationRepairLoop:
                 current_report,
                 max_chars=self.max_feedback_chars,
             )
+            if is_environment_failure(current_report):
+                history.append(
+                    RepairAttemptRecord(
+                        round=round_num,
+                        failure_signature=signature,
+                        failed_checks=failed_checks,
+                        succeeded=False,
+                        stopped_reason="environment_failure",
+                    )
+                )
+                warnings.append(
+                    "Sandbox repair skipped: failure classified as environment/infrastructure error."
+                )
+                break
+
             if signature == previous_signature:
                 history.append(
                     RepairAttemptRecord(
@@ -262,10 +382,6 @@ class ValidationRepairLoop:
                         failure_feedback=feedback,
                         code_requirements=code_requirements,
                     )
-                    scaffold = await self.updater.update_implementation(
-                        reproduction_root,
-                        patched,
-                    )
                 except Exception as exc:
                     llm_metrics.extend(calls)
                     error_msg = redact_sensitive_text(
@@ -287,6 +403,42 @@ class ValidationRepairLoop:
                     break
 
             llm_metrics.extend(calls)
+            if should_stop is not None and await should_stop():
+                history.append(
+                    RepairAttemptRecord(
+                        round=round_num,
+                        failure_signature=signature,
+                        failed_checks=failed_checks,
+                        succeeded=False,
+                        stopped_reason="control_stopped",
+                    )
+                )
+                break
+
+            try:
+                scaffold = await self.updater.update_implementation(
+                    reproduction_root,
+                    patched,
+                )
+            except Exception as exc:
+                error_msg = redact_sensitive_text(
+                    str(exc).strip() or type(exc).__name__
+                )
+                history.append(
+                    RepairAttemptRecord(
+                        round=round_num,
+                        failure_signature=signature,
+                        failed_checks=failed_checks,
+                        succeeded=False,
+                        stopped_reason="repair_error",
+                        error=error_msg,
+                    )
+                )
+                warnings.append(
+                    f"Sandbox repair round {round_num} failed: {error_msg}"
+                )
+                break
+
             warnings.extend(
                 redact_sensitive_text(w) for w in patched.warnings
             )
@@ -298,6 +450,18 @@ class ValidationRepairLoop:
                 }
             )
 
+            if should_stop is not None and await should_stop():
+                history.append(
+                    RepairAttemptRecord(
+                        round=round_num,
+                        failure_signature=signature,
+                        failed_checks=failed_checks,
+                        succeeded=False,
+                        stopped_reason="control_stopped",
+                    )
+                )
+                break
+
             single_request = ValidationRequest(
                 literature_run_id=request.literature_run_id,
                 artifacts=[current_artifact],
@@ -307,7 +471,10 @@ class ValidationRepairLoop:
             )
             new_reports = await validate_fn(single_request)
             current_report = new_reports[0]
-            succeeded = current_report.status is not ValidationStatus.FAILED
+            succeeded = is_repair_succeeded(
+                current_report,
+                required_check_kinds=required_check_kinds,
+            )
             history.append(
                 RepairAttemptRecord(
                     round=round_num,
@@ -316,6 +483,15 @@ class ValidationRepairLoop:
                     succeeded=succeeded,
                 )
             )
+            current_artifact = current_artifact.model_copy(
+                update={
+                    "repair_history": list(history),
+                    "warnings": list(dict.fromkeys(warnings)),
+                    "llm_metrics": list(llm_metrics),
+                }
+            )
+            if on_round_complete is not None:
+                await on_round_complete(current_artifact, current_report, round_num)
             if succeeded:
                 break
             previous_signature = signature

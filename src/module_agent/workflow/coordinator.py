@@ -95,6 +95,24 @@ class ModuleWorkflowCoordinator:
             require_completed=require_completed,
         )
 
+    async def fail_after_literature_exhaustion(
+        self,
+        run_id: int,
+        *,
+        job_message_id: str | None = None,
+        error: str = "Literature job exceeded retry limit",
+        failure_category: str | None = None,
+    ) -> dict[str, object]:
+        """Record terminal literature exhaustion on the waiting workflow."""
+        return dict(
+            await self.workflow_service.fail_literature_workflow(
+                run_id,
+                job_message_id=job_message_id,
+                error=error,
+                failure_category=failure_category,
+            )
+        )
+
     async def start_paper_selection(
         self,
         run_id: int,

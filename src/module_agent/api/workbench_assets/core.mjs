@@ -101,11 +101,15 @@ export function buildResourcePolicy(values, snapshot) {
   if (gpuId && !(snapshot.gpus || []).some((device) => device.uuid === gpuId)) {
     throw new Error("所选 GPU 不在当前环境的检测结果中。");
   }
+  const maxRepairRounds = mode === "sandbox" ? Number(values.max_repair_rounds || 0) : 0;
+  if (!Number.isInteger(maxRepairRounds) || maxRepairRounds < 0 || maxRepairRounds > 5) {
+    throw new Error("沙箱自动修复轮数应在 0～5 之间。");
+  }
   return {
     mode, cpu_limit: cpu, memory_limit_mb: memory, workspace_limit_mb: workspace,
     temporary_storage_mb: temporary, timeout_seconds: timeout,
     compute_target: gpuId ? "gpu" : "cpu", gpu_device_ids: gpuId ? [gpuId] : [],
-    allow_network: false,
+    allow_network: false, max_repair_rounds: maxRepairRounds,
   };
 }
 

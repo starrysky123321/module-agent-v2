@@ -2,7 +2,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import partial
 from time import perf_counter
-from typing import cast
 
 from module_agent.code.application.agent import CodeAgent
 from module_agent.code.application.run import CodeRunService
@@ -21,12 +20,11 @@ from module_agent.validation.domain.request import (
     ValidationPolicy,
     ValidationRequest,
 )
-from module_agent.code.domain.ports import (
-    ReproductionCodeRepairer,
-    ReproductionImplementationUpdater,
-)
 from module_agent.code.domain.request import CodeAgentRequest, CodePaperInput
-from module_agent.workflow.repair import ValidationRepairLoop
+from module_agent.workflow.repair import (
+    ValidationRepairLoop,
+    build_validation_repair_loop,
+)
 
 
 from module_agent.workflow.domain import (
@@ -110,32 +108,10 @@ class ModuleBuildWorkflow:
         self.lifecycle_service = lifecycle_service
         self.node_execution_recorder = node_execution_recorder
         self.code_job_queue = code_job_queue
-        self.repair_loop = repair_loop or self._default_repair_loop(
+        self.repair_loop = repair_loop or build_validation_repair_loop(
             code_agent=code_agent,
             validation_agent=validation_agent,
         )
-
-    @staticmethod
-    def _default_repair_loop(
-        *,
-        code_agent: CodeAgent,
-        validation_agent: ValidationAgent,
-    ) -> ValidationRepairLoop | None:
-        repairer = getattr(code_agent, "reproduction_code_generator", None)
-        updater = getattr(code_agent, "reproduction_builder", None)
-        if (
-            repairer is not None
-            and updater is not None
-            and callable(getattr(repairer, "repair", None))
-            and callable(getattr(updater, "update_implementation", None))
-        ):
-            return ValidationRepairLoop(
-                validation_agent=validation_agent,
-                repairer=cast(ReproductionCodeRepairer, repairer),
-                updater=cast(ReproductionImplementationUpdater, updater),
-            )
-        return None
-
 
 
     async def drive(
@@ -327,6 +303,39 @@ class ModuleBuildWorkflow:
             and signal.job_message_id != state.get("literature_message_id")
         ):
             return None
+
+        if signal.failed:
+            existing_attempts = dict(state.get("attempts", {}))
+            attempt = max(
+                int(existing_attempts.get(SupervisorStep.LITERATURE.value, 0)),
+                1,
+            )
+            existing_attempts[SupervisorStep.LITERATURE.value] = attempt
+            category = WorkflowFailureCategory.TRANSIENT_EXTERNAL
+            if signal.failure_category is not None:
+                try:
+                    category = WorkflowFailureCategory(signal.failure_category)
+                except ValueError:
+                    category = WorkflowFailureCategory.TRANSIENT_EXTERNAL
+            message = (
+                signal.error.strip()
+                if isinstance(signal.error, str) and signal.error.strip()
+                else "Literature job exceeded retry limit"
+            )
+            failure = WorkflowFailure(
+                step=SupervisorStep.LITERATURE,
+                category=category,
+                message=message,
+                retryable=False,
+                attempt=attempt,
+            )
+            return {
+                "failure": failure.model_dump(mode="json"),
+                "error": message,
+                "attempts": existing_attempts,
+                "status": WorkflowStatus.FAILED.value,
+                "next_step": SupervisorStep.FINISH.value,
+            }
 
         return {
             "status": WorkflowStatus.WAITING_FOR_PAPER_SELECTION.value,

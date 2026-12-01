@@ -239,6 +239,52 @@ class ModuleWorkflowService:
                 await self._sync_lifecycle(run_id, snapshot)
                 return paused
 
+    async def fail_literature_workflow(
+        self,
+        run_id: int,
+        *,
+        job_message_id: str | None = None,
+        error: str = "Literature job exceeded retry limit",
+        failure_category: str | None = None,
+    ) -> ModuleGraphState:
+        """Propagate permanent literature dead-letter exhaustion into the workflow."""
+        validate_run_id(run_id)
+        async with self.state_store.lock(run_id) as writer:
+            snapshot = await writer.load()
+            if snapshot is None:
+                return {}
+            with self._context(run_id, snapshot):
+                terminal = await self._terminal_state(run_id, snapshot)
+                if terminal is not None:
+                    return terminal
+                if (
+                    snapshot.node
+                    in {WorkflowNode.SUPERVISOR, WorkflowNode.LITERATURE_DISPATCH}
+                    and snapshot.state.get("next_step")
+                    == SupervisorStep.LITERATURE.value
+                ):
+                    snapshot = await self.engine.drive(writer, snapshot)
+                    await self._sync_lifecycle(run_id, snapshot)
+                if snapshot.node is WorkflowNode.LITERATURE_WAIT:
+                    if (
+                        job_message_id is not None
+                        and job_message_id
+                        != snapshot.state.get("literature_message_id")
+                    ):
+                        return snapshot.state
+                    snapshot = await self.engine.accept(
+                        writer,
+                        snapshot,
+                        LiteratureCompletionSignal(
+                            literature_run_id=run_id,
+                            job_message_id=job_message_id,
+                            failed=True,
+                            error=error,
+                            failure_category=failure_category,
+                        ),
+                    )
+                return await self._finish_resume(run_id, snapshot)
+
     async def resume_code_workflow(
         self,
         run_id: int,

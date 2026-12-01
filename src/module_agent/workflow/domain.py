@@ -108,6 +108,8 @@ class PaperSelectionRequest(BaseModel):
         """校验输入和业务约束。"""
         if len(v) == 0:
             raise ValueError("Selected paper ids cannot be empty")
+        if len(v) > 20:
+            raise ValueError("Selected paper ids cannot exceed 20")
         if len(set(v)) != len(v):
             raise ValueError("Selected paper ids cannot be duplicate")  
         if any(id <= 0 for id in v):
@@ -146,6 +148,14 @@ class WorkflowValidationConfiguration(BaseModel):
         ):
             raise ValueError(
                 "Static validation cannot include sandbox options"
+            )
+        if (
+            self.sandbox_options is not None
+            and self.sandbox_options.install_dependencies
+            and not self.validation_policy.allow_network
+        ):
+            raise ValueError(
+                "Dependency installation requires sandbox network access"
             )
         return self
 
@@ -187,6 +197,9 @@ class LiteratureCompletionSignal(BaseModel):
     literature_run_id: int = Field(gt=0)
 
     job_message_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    failed: bool = Field(default=False, exclude_if=lambda value: not value)
+    error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    failure_category: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CodeWaitInterrupt(BaseModel):

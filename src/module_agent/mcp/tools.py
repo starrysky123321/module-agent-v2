@@ -13,6 +13,10 @@ from pydantic import BaseModel, Field
 from module_agent.code.adapters.github import GitHubRepositorySearcher
 from module_agent.code.adapters.qwen_reproduction import QwenReproductionPlanner
 from module_agent.code.adapters.repository_analysis import LocalRepositoryAnalyzer
+from module_agent.code.application.discovery import (
+    discover_and_score_repositories,
+)
+from module_agent.code.application.harness import BoundedRepositoryEvidenceHarness
 from module_agent.code.application.scoring import RepositoryScoringService
 from module_agent.code.domain.artifact import ReproductionPlan
 from module_agent.code.domain.ports import (
@@ -126,6 +130,7 @@ class ResearchToolkit:
         repository_scorer: RepositoryScoringService,
         repository_analyzer: RepositoryAnalyzer,
         reproduction_planner: ReproductionPlanner,
+        evidence_harness: BoundedRepositoryEvidenceHarness | None = None,
         allowed_roots: Sequence[Path] | None = None,
     ) -> None:
         self.search_service = search_service
@@ -134,6 +139,7 @@ class ResearchToolkit:
         self.repository_scorer = repository_scorer
         self.repository_analyzer = repository_analyzer
         self.reproduction_planner = reproduction_planner
+        self.evidence_harness = evidence_harness
         self.allowed_roots = tuple(
             root.expanduser().resolve() for root in allowed_roots or ()
         )
@@ -244,21 +250,30 @@ class ResearchToolkit:
             landing_page_url=params.landing_page_url,
             pdf_url=params.pdf_url,
         )
-        candidates = await self.repository_searcher.search(
+        discovery = await discover_and_score_repositories(
             paper,
-            limit=params.search_limit,
+            searcher=self.repository_searcher,
+            scorer=self.repository_scorer,
+            confidence_threshold=params.confidence_threshold,
+            search_limit=params.search_limit,
+            evidence_harness=self.evidence_harness,
         )
-        scored = self.repository_scorer.score_many(paper, candidates)
-
-        top = scored[0] if scored else None
-        selected_trusted = (
-            top is not None and top.confidence >= params.confidence_threshold
-        )
+        scored = discovery.scored_candidates
+        top = discovery.best_candidate
+        selected_trusted = discovery.trusted_found
 
         return {
             "paper_title": params.title,
             "confidence_threshold": params.confidence_threshold,
             "trusted_repository_found": selected_trusted,
+            "abstention_reason": (
+                discovery.abstention_reason.value
+                if discovery.abstention_reason is not None
+                else None
+            ),
+            "evidence_harness_trace": [
+                step.model_dump(mode="json") for step in discovery.harness_trace
+            ],
             "recommended_repository": (
                 {
                     "full_name": top.full_name,
@@ -393,6 +408,7 @@ def build_default_research_toolkit(
         repository_scorer=RepositoryScoringService(),
         repository_analyzer=LocalRepositoryAnalyzer(),
         reproduction_planner=planner,
+        evidence_harness=BoundedRepositoryEvidenceHarness(repository_searcher),
         allowed_roots=[
             app_settings.code_workspace_root.resolve(),
             Path.cwd().resolve(),
