@@ -1,8 +1,18 @@
-# Module Agent
+# Module Agent — Agentic Research Assistant
 
 Module Agent 把论文检索、人工选文、代码来源核验和静态检查串成一条可暂停、可恢复的
 科研工作流。工作台展示仓库来源证据、固定 commit 和验证结论。候选仓库证据不足时，
 系统生成待验证的复现计划。
+
+## 统一 Agentic 架构
+
+- **账户与首次引导**（`/login`、`/api/v1/auth/*`）：注册和登录使用加盐 `scrypt` 密码哈希与 HS256 JWT；首次引导可一步填写研究兴趣。研究画像、反馈和日报按用户存取。
+- **短期与长期记忆**（`src/module_agent/memory/`）：`WorkingMemory` 使用滑动窗口、token 预算压缩和固定事实；`UserResearchProfile` 存于 `agent_users.research_profile` JSONB，搜索、选文和忽略反馈以 `(user_id, event_key)` 去重，并作为日报个性化信号；`EpisodicMemoryEntry` 结合词法与可选余弦相似度召回复现经验，ReAct 工具返回已验证的修复。
+- **主动个性化科研日报**（`src/module_agent/digest/`、`digest-worker`）：从 arXiv 和 OpenAlex 召回并跨源去重；通过设置弹窗配置每方向配额 `digest_per_topic_k` 和可选代码链接筛选 `digest_require_code`，后台 worker 定时生成。
+- **统一 ReAct 自主复现**（`src/module_agent/react/`）：以 `Thought → Action → Observation` 循环调用 8 个工具：`list_dir`、`read_file`、`search_code`、`edit_file`、`write_file`、`run_in_sandbox`、`recall_memory`、`pin_fact`。可浅克隆 GitHub 仓库，也可在无仓库时创建含 `PAPER_CONTEXT.md` 的工作区。`DockerSandboxRunner` 使用只读根文件系统、`--network=none/bridge`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`，并在 `tests/` 存在时只读挂载；工作台每 2 秒轮询，支持一键取消（`POST /api/v1/react/traces/{trace_id}/cancel`）和清理非运行中的托管工作区（`POST /api/v1/react/workspaces/cleanup`）。
+- **统一研究工作台**（`/`、`/login`）：提供「今日科研日报」「论文检索」「复现工作台」三个视图，并设置严格的 CSP。
+
+ReAct 需要配置 Qwen。其 `auto` 模式在找不到 Docker 时会回退到本地子进程；本地执行不提供容器隔离，应根据运行环境选择执行方式。
 
 [![DropEdge 真实验收任务的完成页面](docs/evidence/workbench-dropedge.png)](docs/evidence/workbench-dropedge.webm)
 
@@ -14,6 +24,10 @@ Module Agent 把论文检索、人工选文、代码来源核验和静态检查�
   复测使用真实数据库和消息队列，论文与仓库数据由测试适配器提供。[故障与复测记录](docs/evidence/workflow-recovery.md)
 - **仓库来源核验**区分论文声明的实现地址、第三方移植和页面普通链接。
   固定候选回归集的 4 个选择均符合标注。[案例、来源与复现命令](docs/evidence/repository-matching.md)
+
+其他已报告的基准结果：Mock 基准 641.5 runs/s、14.95×、内存下降 76%；22 案例沙箱评测
+18.2% → 90.9%；16 案例归因评测 100%，15 个负例为 0%，P95 由 35.6 秒降至 19.4 秒。
+这些数字对应各自的测试集和条件，不能视为真实任务的普遍性能保证。
 
 ## 工作流程
 
@@ -91,7 +105,7 @@ MNIST 与依赖镜像，再在断网容器中训练和独立评估；首次准�
 
 ### 验证与工作流
 
-- 默认只进行静态检查，不自动执行第三方代码；
+- 原工作流默认只进行静态检查；ReAct 复现可调用执行工具；
 - 可显式启用受 CPU、内存、网络和超时限制的 Docker 沙箱及冻结验收测试的有界自愈闭环；
 - 在论文选择和异步任务处暂停，并从 PostgreSQL 持久化状态机幂等恢复；
 - 提供零中间件轻量 MCP Server（`uv run python -m module_agent.cli.run_mcp_server`）供 IDE 编码 Agent 直接调用；
@@ -103,7 +117,7 @@ MNIST 与依赖镜像，再在断网容器中训练和独立评估；首次准�
 
 在工作台注册时可以填写职业、学历、兴趣方向和当前科研方向。打开「今日科研日报 → 研究画像与日报偏好」后，可以编辑订阅方向，限定会议期刊、关闭预印本、要求附代码链接，或清空个性化记录。
 
-日报从 arXiv 和 OpenAlex 按订阅方向召回论文，跨源去重，每个方向最多推荐 3 篇。启用个性化后，搜索、选文和反馈记录会影响后续排名。配置 Qwen 时，入选论文显示中文概括、相关的阅读建议和论文原文依据。模型或依据不可用时，页面显示摘要原文中描述方法和结果的片段。
+日报从 arXiv 和 OpenAlex 按订阅方向召回论文并跨源去重，每个方向默认推荐 3 篇，可在设置中调整为 1–10 篇。启用个性化后，搜索、选文和反馈记录会影响后续排名。配置 Qwen 时，入选论文显示中文概括、相关的阅读建议和论文原文依据。模型或依据不可用时，页面显示摘要原文中描述方法和结果的片段。
 
 Docker Compose 的 `digest-worker` 会在用户本地时间每天 08:00 后生成当天的日报，前提是用户已开启日报并订阅了研究方向。也可以在工作台点击「更新今日推荐」，或为指定用户通过 CLI 手动生成。
 
@@ -119,6 +133,10 @@ uv run python -m module_agent.cli.run_daily_digest USER_ID
 ```text
 src/module_agent/
 ├── main.py                                  FastAPI 应用入口与路由装配
+├── auth/                                    注册、登录、首次引导与用户画像
+├── memory/                                  工作记忆、用户反馈与情景记忆
+├── digest/                                  个性化论文召回、排序与日报
+├── react/                                   ReAct 循环、工具、沙箱与复现轨迹
 ├── literature/                              文献检索、质量筛选与人工选文（DDD 分层）
 │   ├── domain/                              Paper、SearchRequest、Selection、事件与端口契约
 │   ├── application/                         LiteratureAgent、检索去重、选文确认/换选（selection.py）
@@ -182,6 +200,7 @@ src/module_agent/
 │   └── workbench_assets/                    前端工作台静态资源（HTML/CSS/MJS）
 └── cli/                                     进程入口与运维命令
     ├── run_mcp_server.py                    stdio MCP Server 启动入口
+    ├── run_daily_digest.py                  日报生成与调度入口
     ├── run_*_worker.py                      文献/代码/完成/死信/恢复/实验 Worker 入口
     └── import_* / cleanup_* / release_acceptance.py  评级导入、工作区清理与发布验收 CLI
 ```
@@ -189,7 +208,7 @@ src/module_agent/
 主要技术：
 
 - FastAPI、Pydantic v2、SQLAlchemy 2、Alembic
-- 纯 Python 状态机、内层双有界 Agent Harness、MCP、Qwen、可选 Jev 策略
+- 纯 Python 状态机、ReAct、内层双有界 Agent Harness、MCP、Qwen、可选 Jev 策略
 - PostgreSQL、RabbitMQ、Redis
 - GitHub REST API、OpenAlex、Semantic Scholar
 - Docker、Prometheus、Grafana、Alertmanager
@@ -202,6 +221,7 @@ src/module_agent/
 `code.execute:42:1` 和 `validation.execute:42:1`。文献消费用
 `literature.consume:42:<message_id>` 识别同一条消息。文献和代码任务消息在
 RabbitMQ 的 `idempotency-key` Header 中带上该值，数据库使用各阶段原有的唯一约束查重。
+文献和代码任务使用 PostgreSQL Outbox/Inbox 与 RabbitMQ 持久化 quorum queues 协作，支持可靠派发和消费去重。
 新工作流的 Checkpoint 定位键是 `workflow.thread:42`，已有 `literature-run:42`
 断点可继续恢复。
 
@@ -302,7 +322,8 @@ docker compose config --quiet
 
 ## 当前边界
 
-当前版本定位为单用户 MVP，暂未实现多租户身份、任务归属和行级数据隔离。系统生成的
+账户、研究画像、反馈和日报已按用户管理；现有工作流和 ReAct 轨迹等接口尚未全面实现
+按用户归属与隔离，不应将其视为完整的多租户隔离。系统生成的
 复现代码属于需要继续验证的候选产物，不会冒充论文官方实现。官方仓库识别、检索质量
 和复现完整度还需要通过更多真实研究任务持续评估。
 
