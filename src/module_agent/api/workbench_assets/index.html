@@ -9,30 +9,123 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%23365ce6'/%3E%3Ctext x='9' y='34' fill='white' font-size='31' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
   <link id="workbench-stylesheet" rel="stylesheet" href="/ui/assets/workbench.css">
   <script type="module" src="/ui/assets/app.mjs"></script>
+  <script type="module" src="/ui/assets/agent-hub.mjs"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳转到内容</a>
   <button id="sidebar-backdrop" class="sidebar-backdrop" aria-label="关闭导航" hidden></button>
   <aside id="sidebar" class="sidebar">
     <a class="brand" href="/">Module Agent</a>
-    <button id="new-task" class="nav-item active" aria-current="page"><svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">新建任务</span></button>
-    <nav aria-label="导航">
-      <button id="open-run" class="nav-item"><svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 7h7l2 3h9l-3 10H3V7Zm0 0V4h7l2 3h8v3"/></svg><span class="nav-label">打开已有任务</span></button>
+    <button id="nav-digest" class="nav-item active" aria-current="page" type="button"><span class="nav-label">今日科研日报</span></button>
+    <button id="nav-search" class="nav-item" type="button"><span class="nav-label">论文检索</span></button>
+    <button id="nav-react" class="nav-item" type="button"><span class="nav-label">复现工作台</span></button>
+    <button id="new-task" class="nav-item" hidden><svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">新建科研任务</span></button>
+    <nav class="sidebar-bottom" aria-label="其他">
+      <button id="open-run" class="nav-item" hidden><svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M3 7h7l2 3h9l-3 10H3V7Zm0 0V4h7l2 3h8v3"/></svg><span class="nav-label">打开已有任务</span></button>
       <a href="/docs" target="_blank" rel="noopener" class="nav-item"><svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 3h9l4 4v14H6V3Zm9 0v5h4M9 12h7m-7 4h7"/></svg><span class="nav-label">API 文档</span></a>
     </nav>
-    <div class="history-header"><div><h2>最近打开</h2><span id="history-count" class="tiny-count">0</span></div><button id="clear-history" type="button" class="text-button" title="删除本列表中的任务，执行中的任务不可删除" hidden>删除全部</button></div>
-    <div id="history-list" class="history-list"></div>
+    <div class="history-header" hidden><div><h2>最近打开</h2><span id="history-count" class="tiny-count">0</span></div><button id="clear-history" type="button" class="text-button" title="删除本列表中的任务，执行中的任务不可删除" hidden>删除全部</button></div>
+    <div id="history-list" class="history-list" hidden></div>
     <button id="connection-settings" class="nav-item sidebar-settings"><svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg><span class="nav-label">连接设置</span></button>
   </aside>
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-title"><button id="menu-toggle" class="button small mobile-only" aria-controls="sidebar" aria-expanded="false" aria-label="打开导航">☰</button><span>工作台</span></div>
-      <div class="topbar-right"><span id="health" class="health" role="status" data-state="loading"><span class="status-dot"></span><span id="health-text">正在连接</span></span><button id="retry-connection" class="text-button" hidden>重试连接</button><button id="open-run-mobile" class="button small mobile-only">打开任务</button></div>
+      <div class="topbar-right"><div class="account-bar signed-in"><span class="account-dot" aria-hidden="true"></span><span id="account-status"></span><button id="account-action" type="button" class="button small">退出登录</button></div><span id="health" class="health" role="status" data-state="loading"><span class="status-dot"></span><span id="health-text">正在连接</span></span><button id="retry-connection" class="text-button" hidden>重试连接</button><button id="open-run-mobile" class="button small mobile-only" hidden>打开任务</button></div>
     </header>
     <main id="main" tabindex="-1">
       <div id="style-alert" class="notice error" role="alert" hidden>页面样式未加载，请检查网络后<button id="retry-styles" type="button" class="text-button">重新加载页面</button>。</div>
       <div id="notice" role="alert" class="notice" hidden></div>
-      <section id="create-view">
+      <section id="agent-hub" aria-labelledby="agent-hub-title">
+        <div class="page-heading agent-heading"><div><span class="agent-eyebrow">AI RESEARCH ASSISTANT</span><h1 id="agent-hub-title">科研日报 · ReAct 复现</h1><p class="page-description">从发现论文，到探索复现，开启你的科研工作流。</p></div></div>
+        <section id="digest-panel" class="panel agent-panel" aria-labelledby="agent-digest-title">
+          <div class="agent-panel-heading"><div><h2 id="agent-digest-title">今日科研日报</h2><p class="field-hint">按订阅方向推荐与你的研究相关的论文。</p></div><div class="agent-actions"><button id="agent-generate" type="button" class="button primary small">生成今日 arXiv 日报</button><button id="digest-settings-toggle" type="button" class="button small" aria-haspopup="dialog" aria-controls="digest-settings-dialog">日报设置</button></div></div>
+          <dialog id="digest-settings-dialog" aria-labelledby="digest-settings-title">
+            <form id="digest-settings-form">
+              <div class="dialog-heading"><h2 id="digest-settings-title">日报推荐设置</h2><button id="digest-settings-close" class="digest-icon-button" type="button" aria-label="关闭">×</button></div>
+              <label>研究方向列表</label>
+              <div id="digest-topic-rows" class="digest-topic-rows"></div>
+              <button id="digest-add-topic" class="button small digest-add-topic" type="button">+ 添加方向</button>
+              <label for="digest-setting-per-topic">每个方向推荐篇数</label>
+              <input id="digest-setting-per-topic" type="number" min="1" max="10" value="3" required>
+              <p id="digest-topic-hint" class="field-hint" aria-live="polite"></p>
+              <label for="digest-setting-excluded">屏蔽词（选填）</label>
+              <input id="digest-setting-excluded" placeholder="多个屏蔽词用逗号分隔">
+              <label class="research-checkbox digest-settings-check"><input id="digest-setting-require-code" type="checkbox"> 仅推荐带开源代码的论文</label>
+              <p id="digest-settings-status" class="agent-status" role="status"></p>
+              <div class="dialog-footer"><button id="digest-settings-cancel" type="button" class="button small">取消</button><button id="digest-settings-save" type="submit" class="button small">保存设置</button><button id="digest-settings-generate" type="submit" class="button primary small">保存并立即生成</button></div>
+            </form>
+          </dialog>
+          <details id="agent-memory" class="agent-memory">
+            <summary>研究画像与日报偏好</summary>
+            <form id="agent-profile-form" class="agent-memory-body">
+              <div class="form-grid">
+                <div><label for="profile-occupation">职业</label><input id="profile-occupation" name="occupation" maxlength="120"></div>
+                <div><label for="profile-education">学历</label><input id="profile-education" name="education" maxlength="120"></div>
+              </div>
+              <label for="profile-topics">订阅的兴趣方向</label><input id="profile-topics" name="research_topics" maxlength="1200" placeholder="多个方向用逗号分隔">
+              <div class="topic-picker" data-topic-options aria-label="常用研究方向"></div>
+              <label for="profile-current">当前科研方向</label><textarea id="profile-current" name="current_research" maxlength="600" rows="2"></textarea>
+              <div class="form-grid">
+                <div><label for="profile-keywords">优先关键词</label><input id="profile-keywords" name="keywords" placeholder="逗号分隔"></div>
+                <div><label for="profile-excluded">屏蔽关键词</label><input id="profile-excluded" name="excluded_keywords" placeholder="逗号分隔"></div>
+                <div><label for="profile-venues">限定会议或期刊</label><input id="profile-venues" name="preferred_venues" placeholder="逗号分隔，留空不限"></div>
+                <div><label for="profile-timezone">日报时区</label><input id="profile-timezone" name="timezone" placeholder="Asia/Shanghai" required></div>
+              </div>
+              <div class="research-checks">
+                <label class="research-checkbox"><input type="checkbox" name="include_preprints"> 包含预印本</label>
+                <label class="research-checkbox"><input type="checkbox" name="require_code"> 仅显示附代码链接的论文</label>
+                <label class="research-checkbox"><input type="checkbox" name="digest_enabled"> 启用每日推荐</label>
+                <label class="research-checkbox"><input type="checkbox" name="personalization_enabled"> 根据检索和选文记录改进推荐</label>
+              </div>
+              <div class="agent-actions"><button id="agent-save-profile" type="submit" class="button primary small" disabled>保存偏好</button><button id="agent-clear-memory" type="button" class="button small">清空个性化记录</button></div>
+              <p id="agent-profile-status" class="agent-status" role="status"></p>
+            </form>
+          </details>
+          <p id="agent-digest-status" class="agent-status" role="status">登录后查看你的科研日报。</p>
+          <div id="agent-digest-filter" class="digest-filter" hidden><label for="agent-filter-topic">查看方向</label><select id="agent-filter-topic"></select></div>
+          <div id="agent-digests" class="agent-list"></div>
+        </section>
+        <section id="search-panel" class="panel agent-panel" aria-labelledby="agent-search-title" hidden>
+          <div class="agent-panel-heading"><div><h2 id="agent-search-title">论文检索</h2><p class="field-hint">按研究主题查找论文，发现可用的代码仓库。</p></div></div>
+          <form id="agent-search-form"><label for="agent-search-topic">研究主题</label><input id="agent-search-topic" maxlength="500" required placeholder="输入研究方向或论文主题"><button type="submit" class="button primary small">检索论文</button></form>
+          <p id="agent-search-status" class="agent-status" role="status"></p><div id="agent-search-results" class="agent-list"></div>
+        </section>
+        <section id="react-panel" class="panel agent-panel" aria-labelledby="agent-react-title" hidden>
+          <div class="agent-panel-heading"><div><h2 id="agent-react-title">复现工作台</h2><p class="field-hint">设定目标，查看助手的思考、行动与观察。</p></div><button id="agent-cleanup" type="button" class="button small">清理工作区</button></div>
+          <form id="agent-react-form"><label for="agent-paper-title">论文标题</label><input id="agent-paper-title" required>
+            <label for="agent-pdf-url">论文 PDF 链接（选填）</label><input id="agent-pdf-url" type="url" placeholder="https://...">
+            <label for="agent-repo-url">GitHub 仓库链接（选填，留空则由 Agent 自动创建空白工作区从零复现）</label><input id="agent-repo-url" type="url" placeholder="https://github.com/owner/repo">
+            <label for="agent-objective">复现目标（选填）</label><textarea id="agent-objective" rows="3"></textarea>
+            <fieldset class="react-config"><legend>沙箱与运行配置</legend><div class="form-grid sandbox-config-grid">
+              <div><label for="agent-sandbox">沙箱模式</label><select id="agent-sandbox"><option value="auto">auto</option><option value="docker">docker</option><option value="local">local</option></select></div>
+              <div><label for="agent-network">网络策略</label><select id="agent-network"><option value="none">none 断网隔离</option><option value="bridge">bridge 允许联网装依赖</option></select></div>
+              <div><label for="agent-cpu">CPU 核数</label><input id="agent-cpu" type="number" min="0.25" max="8" step="0.25" value="1" required></div>
+              <div><label for="agent-memory-limit">内存上限 MiB</label><input id="agent-memory-limit" type="number" min="256" max="16384" value="1024" required></div>
+              <div><label for="agent-timeout">单次命令超时秒数</label><input id="agent-timeout" type="number" min="10" max="600" value="60" required></div>
+              <div><label for="agent-max-steps">最大步数</label><input id="agent-max-steps" type="number" min="1" max="25" value="10" required></div>
+            </div></fieldset>
+            <details class="agent-advanced"><summary>可选：指定本地目录</summary><label for="agent-workspace">本地工作区路径</label><input id="agent-workspace" placeholder="服务端已有目录的绝对路径"></details>
+            <div class="agent-actions"><button type="submit" class="button primary small">开始自主复现</button><button id="agent-stop" type="button" class="button small react-stop" hidden>停止复现</button></div></form>
+          <p id="agent-react-status" class="agent-status" role="status"></p><p class="agent-label">已注册工具</p><div id="agent-tools" class="agent-chips">正在加载工具…</div><h3>最近轨迹</h3><div id="agent-traces" class="agent-list"></div>
+        </section>
+      </section>
+      <dialog id="onboarding-dialog" aria-labelledby="onboarding-title">
+        <h2 id="onboarding-title">补充研究画像</h2>
+        <form id="onboarding-form">
+          <div class="form-grid">
+            <div><label for="onboarding-occupation">职业（选填）</label><input id="onboarding-occupation" name="occupation" maxlength="120"></div>
+            <div><label for="onboarding-education">学历（选填）</label><input id="onboarding-education" name="education" maxlength="120"></div>
+          </div>
+          <label for="onboarding-custom">感兴趣的方向</label><input id="onboarding-custom" name="research_topics" maxlength="1200" placeholder="多个方向用逗号分隔" required>
+          <div class="topic-picker" data-topic-options aria-label="常用研究方向"></div>
+          <label for="onboarding-current">当前科研方向（选填）</label><textarea id="onboarding-current" name="current_research" maxlength="600" rows="2"></textarea>
+          <label class="research-checkbox"><input type="checkbox" name="personalization_enabled" checked> 根据检索和选文记录改进推荐</label>
+          <p id="onboarding-status" class="agent-status" role="alert"></p>
+          <div class="onboarding-actions"><button id="onboarding-complete" type="submit" class="button primary">保存研究画像</button><button id="onboarding-skip" type="button" class="button">稍后填写</button></div>
+        </form>
+      </dialog>
+      <section id="create-view" hidden>
         <div class="page-heading"><div><h1>新建科研任务</h1><p class="page-description">从研究主题开始，检索论文并选择后续处理的代码。</p></div></div>
         <section class="panel form-panel">
           <form id="search-form">

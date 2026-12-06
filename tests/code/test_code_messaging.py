@@ -91,6 +91,26 @@ def test_job_publisher_emits_persistent_validated_job() -> None:
     }
 
 
+def test_job_publisher_reuses_explicit_outbox_message_id() -> None:
+    manager, _, publish = _publisher_dependencies()
+    queue = RabbitMQCodeJobQueue(manager)
+
+    message_id = asyncio.run(
+        queue.enqueue(
+            _request(),
+            attempt=1,
+            trace_id=TRACE_ID,
+            message_id="outbox-msg-123",
+        )
+    )
+
+    message = publish.await_args.args[0]
+    payload = json.loads(message.body)
+    assert message_id == "outbox-msg-123"
+    assert message.message_id == "outbox-msg-123"
+    assert payload["message_id"] == "outbox-msg-123"
+
+
 def test_completion_publisher_emits_persistent_event() -> None:
     manager, _, publish = _publisher_dependencies()
     publisher = RabbitMQCodeCompletionPublisher(manager)

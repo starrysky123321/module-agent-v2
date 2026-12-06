@@ -24,24 +24,27 @@ class WorkbenchStaticFiles(StaticFiles):
 
 def is_workbench_public_path(path: str) -> bool:
     """Allow loading the interface before the user supplies an API token."""
-    return path in {"/", "/ui/config"} or path.startswith("/ui/assets/")
+    return path in {"/", "/login", "/ui/config"} or path.startswith("/ui/assets/")
 
 
 def register_workbench(application: FastAPI, *, api_prefix: str) -> None:
     """Mount packaged assets and expose only public client configuration."""
     # A content revision keeps HTML, CSS and relative ES-module imports in the
     # same release, even when a browser still has the previous URLs cached.
-    files = ("index.html", "workbench.css", "app.mjs", "core.mjs", "locale-zh.mjs", "experiments.mjs")
+    files = ("index.html", "workbench.css", "app.mjs", "core.mjs", "locale-zh.mjs", "experiments.mjs", "agent-hub.mjs", "login.html", "login.mjs", "profile-fields.mjs")
     revision = sha256(b"".join((ASSETS_DIRECTORY / name).read_bytes() for name in files)).hexdigest()[:16]
     asset_prefix = f"/ui/assets/{revision}"
     document = (ASSETS_DIRECTORY / "index.html").read_text(encoding="utf-8").replace(
         "/ui/assets/", f"{asset_prefix}/"
     )
 
-    @application.get("/", include_in_schema=False)
-    async def workbench() -> HTMLResponse:
+    login_document = (ASSETS_DIRECTORY / "login.html").read_text(encoding="utf-8").replace(
+        "/ui/assets/", f"{asset_prefix}/"
+    )
+
+    def html_response(content: str) -> HTMLResponse:
         return HTMLResponse(
-            document,
+            content,
             headers={
                 "Cache-Control": "no-cache",
                 "X-Content-Type-Options": "nosniff",
@@ -55,6 +58,14 @@ def register_workbench(application: FastAPI, *, api_prefix: str) -> None:
                 ),
             },
         )
+
+    @application.get("/", include_in_schema=False)
+    async def workbench() -> HTMLResponse:
+        return html_response(document)
+
+    @application.get("/login", include_in_schema=False)
+    async def login() -> HTMLResponse:
+        return html_response(login_document)
 
     @application.get("/ui/config", include_in_schema=False)
     async def workbench_config() -> dict[str, str]:

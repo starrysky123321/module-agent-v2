@@ -50,3 +50,20 @@ def normalize_arxiv_id(value: str | None) -> str | None:
         identifier = identifier.removeprefix("arxiv:")
     match = re.fullmatch(r"(\d{4}\.\d{4,5}|[a-z][a-z.\-]+/\d{7})(?:v\d+)?", identifier)
     return match.group(1) if match else None
+
+
+def paper_feature_tags(title: str, abstract: str = "") -> list[str]:
+    stop = {
+        "about", "analysis", "approach", "based", "effect", "evaluation", "framework",
+        "from", "into", "method", "novel", "paper", "study", "using", "with",
+    }
+    words = normalize_title(title).split()
+    title_phrases = [
+        f"{left} {right}" for left, right in zip(words, words[1:], strict=False)
+        if len(left) >= 3 and len(right) >= 3 and left not in stop and right not in stop
+    ]
+    evidence = re.findall(
+        r"\b(?:[A-Z]{2,}[A-Za-z0-9-]*[0-9][A-Za-z0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]+)\b",
+        abstract[:3500],
+    )
+    return list(dict.fromkeys([*title_phrases[:8], *evidence[:8]]))

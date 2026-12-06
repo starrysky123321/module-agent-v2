@@ -37,8 +37,27 @@ class CodeJobQueue(Protocol):
         attempt: int,
         trace_id: UUID,
         compute_target: ComputeTarget = ComputeTarget.CPU,
+        message_id: str | None = None,
     ) -> str:
         """Publish one persistent job and return its message id."""
+        ...
+
+
+class CodeJobInbox(Protocol):
+    """Tracks processed Code Agent deliveries for consume-side idempotency."""
+
+    async def has_processed(self, literature_run_id: int, message_id: str) -> bool:
+        """Return whether this delivery receipt has already been recorded."""
+        ...
+
+    async def record_processed(
+        self,
+        literature_run_id: int,
+        message_id: str,
+        *,
+        attempt: int,
+    ) -> bool:
+        """Persist a receipt once; return True if newly recorded."""
         ...
 
 

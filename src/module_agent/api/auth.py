@@ -3,6 +3,7 @@ from hmac import compare_digest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from module_agent.auth.security import InvalidTokenError, decode_access_token
 from module_agent.shared.config import AppSettings
 from module_agent.api.workbench import is_workbench_public_path
 
@@ -22,6 +23,20 @@ def register_api_auth_middleware(
         authorization = request.headers.get("Authorization", "")
         scheme, _, supplied = authorization.partition(" ")
         expected = settings.api_auth_token.strip()
+        prefix = f"{settings.api_prefix.rstrip('/')}/v1"
+        path = request.url.path
+        # Personalized routes also verify the account and resource owner in their handlers.
+        user_route = (request.method == "POST" and path.rstrip("/") == f"{settings.api_prefix.rstrip('/')}/search") or path in {f"{prefix}/auth/me", f"{prefix}/auth/onboarding"} or path.startswith(
+            (f"{prefix}/digest/", f"{prefix}/memory/profiles/", f"{prefix}/react/")
+        )
+        if scheme.lower() == "bearer" and user_route:
+            try:
+                decode_access_token(supplied)
+            except InvalidTokenError:
+                pass
+            else:
+                request.state.authenticated = True
+                return await call_next(request)
         if (
             scheme.lower() != "bearer"
             or not supplied
@@ -48,6 +63,8 @@ def _requires_authentication(
     if is_workbench_public_path(request.url.path):
         return False
     public_paths = {
+        f"{settings.api_prefix.rstrip('/')}/v1/auth/register",
+        f"{settings.api_prefix.rstrip('/')}/v1/auth/login",
         f"{settings.api_prefix}/health/",
         f"{settings.api_prefix}/health",
         f"{settings.api_prefix}/health/ready",

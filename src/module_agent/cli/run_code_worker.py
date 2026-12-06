@@ -5,15 +5,24 @@ import os
 from prometheus_client import start_http_server
 
 from module_agent.bootstrap.worker_factories import build_code_run_service
+from module_agent.code.adapters.database.repositories.job_outbox import (
+    SqlAlchemyCodeJobInbox,
+    SqlAlchemyCodeJobOutbox,
+)
 from module_agent.code.adapters.messaging.completion import (
     RabbitMQCodeCompletionPublisher,
 )
 from module_agent.code.adapters.messaging.job_consumer import (
     RabbitMQCodeJobConsumer,
 )
+from module_agent.code.adapters.messaging.job_queue import RabbitMQCodeJobQueue
 from module_agent.code.domain.jobs import ComputeTarget
 from module_agent.code.workers.code import CodeWorker
-from module_agent.shared.database.session import database_engine
+from module_agent.code.workers.outbox import CodeOutboxRelay
+from module_agent.shared.database.session import (
+    async_session_factory,
+    database_engine,
+)
 from module_agent.shared.llm.qwen_client import qwen_client_manager
 from module_agent.shared.messaging.rabbitmq import rabbitmq_connection_manager
 from module_agent.code.adapters.github_client import github_client_manager
@@ -34,9 +43,18 @@ async def run_worker() -> None:
         completion_publisher=RabbitMQCodeCompletionPublisher(
             rabbitmq_connection_manager
         ),
+        inbox=SqlAlchemyCodeJobInbox(async_session_factory),
+    )
+    relay = CodeOutboxRelay(
+        SqlAlchemyCodeJobOutbox(async_session_factory),
+        RabbitMQCodeJobQueue(rabbitmq_connection_manager),
+        compute_target=target,
     )
     try:
-        await worker.run()
+        async with asyncio.TaskGroup() as tasks:
+            relay_task = tasks.create_task(relay.run())
+            await worker.run()
+            relay_task.cancel()
     finally:
         await rabbitmq_connection_manager.close()
         await github_client_manager.close()

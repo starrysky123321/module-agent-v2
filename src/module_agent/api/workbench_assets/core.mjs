@@ -193,13 +193,17 @@ export class WorkbenchApi {
     this.prefix = prefix.replace(/\/$/, "");
     this.fetcher = fetcher;
     this.token = "";
+    this.researchToken = "";
   }
 
-  async request(path, { method = "GET", body, signal, optional = false } = {}) {
+  async request(path, { method = "GET", body, signal, optional = false, timeoutMs = 45000 } = {}) {
     const headers = { Accept: "application/json" };
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    if (this.researchToken && method === "POST" && /^(?:\/search\/?|\/literature\/(?:search|runs(?:\/\d+\/selection(?:\/reselect)?)?))$/.test(path)) {
+      headers["X-Research-Authorization"] = this.researchToken;
+    }
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const timeout = AbortSignal.timeout(45000);
+    const timeout = AbortSignal.timeout(timeoutMs);
     const response = await this.fetcher(`${this.prefix}${path}`, {
       method, headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       body: body === undefined ? undefined : JSON.stringify(body),

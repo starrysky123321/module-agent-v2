@@ -1,5 +1,10 @@
 from fastapi import FastAPI
 
+from module_agent.auth.api.router import auth_router
+
+from module_agent.digest.api.router import digest_router
+from module_agent.memory.api.router import memory_router
+from module_agent.react.api.router import react_router
 from module_agent.api.lifespan import lifespan
 from module_agent.api.exception_handlers import register_exception_handlers
 from module_agent.api.health import health_router
@@ -39,6 +44,10 @@ def create_app() -> FastAPI:
     register_request_context_middleware(application)
     register_exception_handlers(application)
     register_workbench(application, api_prefix=app_settings.api_prefix)
+    application.include_router(auth_router, prefix=f"{app_settings.api_prefix.rstrip('/')}/v1")
+    application.include_router(digest_router, prefix=f"{app_settings.api_prefix.rstrip('/')}/v1")
+    application.include_router(memory_router, prefix=f"{app_settings.api_prefix.rstrip('/')}/v1")
+    application.include_router(react_router, prefix=f"{app_settings.api_prefix.rstrip('/')}/v1")
     application.include_router(metrics_router)
     application.include_router(health_router, prefix=app_settings.api_prefix)
     application.include_router(resources_router, prefix=app_settings.api_prefix)

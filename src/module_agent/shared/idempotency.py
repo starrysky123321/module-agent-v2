@@ -8,6 +8,8 @@ class IdempotencyOperation(StrEnum):
     LITERATURE_DISPATCH = "literature.dispatch"
     LITERATURE_CONSUME = "literature.consume"
     PAPER_SELECT = "paper.select"
+    CODE_DISPATCH = "code.dispatch"
+    CODE_CONSUME = "code.consume"
     CODE_EXECUTE = "code.execute"
     VALIDATION_EXECUTE = "validation.execute"
 

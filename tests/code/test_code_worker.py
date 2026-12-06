@@ -21,6 +21,7 @@ from module_agent.code.domain.events import CodeCompletionPublisher
 from module_agent.code.domain.jobs import (
     CodeJob,
     CodeJobConsumer,
+    CodeJobInbox,
     ComputeTarget,
 )
 from module_agent.code.workers.code import CodeWorker
@@ -171,4 +172,61 @@ def test_worker_propagates_failure_without_persisted_run() -> None:
         asyncio.run(worker._handle(job))
 
     assert captured.value is error
+    publisher.publish.assert_not_awaited()
+
+
+def test_worker_records_inbox_on_success_and_skips_duplicate_delivery() -> None:
+    consumer = AsyncMock(spec=CodeJobConsumer)
+    repository = AsyncMock(spec=CodeRunRepository)
+    run_service = AsyncMock(spec=CodeRunService)
+    run_service.repository = repository
+    publisher = AsyncMock(spec=CodeCompletionPublisher)
+    inbox = AsyncMock(spec=CodeJobInbox)
+    inbox.has_processed.side_effect = [False, True]
+    inbox.record_processed.return_value = True
+    worker = CodeWorker(
+        consumer=consumer,
+        run_service=run_service,
+        completion_publisher=publisher,
+        inbox=inbox,
+    )
+    job = _job().model_copy(update={"message_id": "msg-code-1"})
+    completed = _run(job, CodeRunStatus.COMPLETED)
+    run_service.execute.return_value = completed
+    repository.get_by_execution.return_value = completed
+
+    asyncio.run(worker._handle(job))
+    asyncio.run(worker._handle(job))
+
+    run_service.execute.assert_awaited_once()
+    inbox.record_processed.assert_awaited_once_with(
+        job.request.literature_run_id,
+        "msg-code-1",
+        attempt=job.attempt,
+    )
+    assert publisher.publish.await_count == 2
+
+
+def test_worker_does_not_record_inbox_when_execution_crashes_before_terminal() -> None:
+    consumer = AsyncMock(spec=CodeJobConsumer)
+    repository = AsyncMock(spec=CodeRunRepository)
+    run_service = AsyncMock(spec=CodeRunService)
+    run_service.repository = repository
+    publisher = AsyncMock(spec=CodeCompletionPublisher)
+    inbox = AsyncMock(spec=CodeJobInbox)
+    inbox.has_processed.return_value = False
+    worker = CodeWorker(
+        consumer=consumer,
+        run_service=run_service,
+        completion_publisher=publisher,
+        inbox=inbox,
+    )
+    job = _job().model_copy(update={"message_id": "msg-code-crash"})
+    run_service.execute.side_effect = RuntimeError("worker crashed")
+    repository.get_by_execution.return_value = None
+
+    with pytest.raises(RuntimeError, match="worker crashed"):
+        asyncio.run(worker._handle(job))
+
+    inbox.record_processed.assert_not_awaited()
     publisher.publish.assert_not_awaited()

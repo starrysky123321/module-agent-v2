@@ -8,6 +8,7 @@ import { ExperimentPanel } from "./experiments.mjs";
 
 const $ = (id) => document.getElementById(id);
 const api = new WorkbenchApi();
+api.researchToken = localStorage.getItem("module-agent.auth.token.v1") || "";
 const experiments = new ExperimentPanel($("experiments-panel"), api, (message) => showNotice(message));
 const STORAGE_KEY = "module-agent.workbench.history.v1";
 const TERMINAL = new Set(["completed", "failed", "cancelled", "timed_out"]);
@@ -62,7 +63,7 @@ function setSidebar(open) {
   document.body.classList.toggle("sidebar-open", open);
   $("sidebar-backdrop").hidden = !open;
   $("menu-toggle").setAttribute("aria-expanded", String(open));
-  if (open) $("new-task").focus();
+  if (open) $("nav-digest").focus();
 }
 
 function sizeLabel(mb) {
@@ -273,6 +274,8 @@ function showCreate() {
   if (busy) return;
   resetRequests();
   state = null;
+  $("agent-hub").hidden = true;
+  for (const id of ["nav-digest", "nav-react"]) { $(id).classList.remove("active"); $(id).removeAttribute("aria-current"); }
   $("new-task").classList.add("active");
   $("new-task").setAttribute("aria-current", "page");
   setSidebar(false);
@@ -318,8 +321,8 @@ async function openRun(value, { requirements = "", refresh = true, policy = null
   const signal = resetRequests();
   state = { id, run: null, workflow: null, papers: [], nodes: [], result: null, requirements, policy, rememberOnLoad: rememberHistory };
   $("delete-run").disabled = false;
-  $("new-task").classList.remove("active");
-  $("new-task").removeAttribute("aria-current");
+  $("agent-hub").hidden = true;
+  for (const id of ["new-task", "nav-digest", "nav-react"]) { $(id).classList.remove("active"); $(id).removeAttribute("aria-current"); }
   setSidebar(false);
   $("selection-requirements").value = requirements;
   $("create-view").hidden = true;
@@ -869,9 +872,7 @@ async function initialize() {
   } catch (error) { handleError(error); }
   checkHealth();
   detectResources();
-  const id = new URLSearchParams(location.hash.slice(1)).get("run");
-  // Restoring a URL must not undo a user's removal from recent history.
-  if (id) await openRun(id, { rememberHistory: false }).catch(handleError);
+
 }
 
 const elapsedTimer = setInterval(() => { if (state && !$("run-view").hidden) updateElapsed(); }, 1000);

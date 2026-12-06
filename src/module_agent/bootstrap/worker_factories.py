@@ -45,9 +45,6 @@ from module_agent.literature.adapters.database.repositories.transactional import
     TransactionalPaperRepository,
     TransactionalPaperSelectionRepository,
 )
-from module_agent.shared.messaging.rabbitmq import (
-    rabbitmq_connection_manager,
-)
 from module_agent.literature.adapters.database.repositories.job_outbox import (
     SqlAlchemyLiteratureJobOutbox,
 )
@@ -85,7 +82,9 @@ from module_agent.workflow.lifecycle_service import (
 from module_agent.workflow.adapters.database.node_execution import (
     SqlAlchemyWorkflowNodeExecutionRepository,
 )
-from module_agent.code.adapters.messaging.job_queue import RabbitMQCodeJobQueue
+from module_agent.code.adapters.database.repositories.job_outbox import (
+    SqlAlchemyCodeJobOutbox,
+)
 
 
 
@@ -237,9 +236,7 @@ def build_module_workflow_coordinator(
                 async_session_factory
             )
         ),
-        code_job_queue=RabbitMQCodeJobQueue(
-            rabbitmq_connection_manager
-        ),
+        code_job_queue=SqlAlchemyCodeJobOutbox(async_session_factory),
         supervisor_agent=build_supervisor_agent(
             mode=app_settings.supervisor_policy,
             typesafe_client_manager=typesafe_client_manager,

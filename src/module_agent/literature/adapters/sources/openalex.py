@@ -100,16 +100,19 @@ def parse_work(work: dict[str, Any]) -> PaperSearchResult:
     )
 
 
-async def search_openalex(query: SearchRequest) -> list[PaperSearchResult]:
-    """搜索符合条件的结果。"""
+async def search_openalex_works(
+    query: SearchRequest, *, extra_filters: tuple[str, ...] = (), extra_fields: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Fetch works with raw authorship and publication metadata."""
     params = {
         "search": query.topic,
-        "filter": (
-            f"from_publication_date:{query.start_date},"
-            f"to_publication_date:{query.end_date}"
-        ),
+        "filter": ",".join((
+            f"from_publication_date:{query.start_date}",
+            f"to_publication_date:{query.end_date}",
+            *extra_filters,
+        )),
         "per_page": query.max_results,
-        "select": OPENALEX_FIELDS,
+        "select": ",".join((OPENALEX_FIELDS, *extra_fields)),
     }
     if app_settings.openalex_api_key:
         params["api_key"] = app_settings.openalex_api_key
@@ -118,4 +121,8 @@ async def search_openalex(query: SearchRequest) -> list[PaperSearchResult]:
     response = await client.get(OPENALEX_WORKS_URL, params=params)
     response.raise_for_status()
 
-    return [parse_work(work) for work in response.json().get("results", [])]
+    return response.json().get("results", [])
+
+
+async def search_openalex(query: SearchRequest) -> list[PaperSearchResult]:
+    return [parse_work(work) for work in await search_openalex_works(query)]

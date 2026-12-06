@@ -17,6 +17,10 @@ from module_agent.literature.adapters.database.models.selection import (
 from module_agent.supervision.adapters.database.models.observation import (
     SupervisorFailureObservationModel,
 )
+from module_agent.code.adapters.database.models.messaging import (
+    CodeJobInboxModel,
+    CodeJobOutboxModel,
+)
 from module_agent.code.adapters.database.models.run import (
     CodeRunArtifactModel,
     CodeRunModel,
@@ -49,6 +53,8 @@ __all__ = [
     "VenueRankingModel",
     "PaperSelectionModel",
     "SupervisorFailureObservationModel",
+    "CodeJobInboxModel",
+    "CodeJobOutboxModel",
     "CodeRunModel",
     "CodeRunArtifactModel",
     "ValidationRunModel",
@@ -57,3 +63,16 @@ __all__ = [
     "WorkflowNodeExecutionModel",
     "WorkflowStateModel",
 ]
+
+from module_agent.memory.adapters.database.models import EpisodicMemoryModel, PaperFeedbackModel
+__all__ += ["EpisodicMemoryModel", "PaperFeedbackModel"]
+
+
+from module_agent.react.adapters.database.models import AgentReactTraceModel
+__all__ += ['AgentReactTraceModel']
+
+from module_agent.digest.adapters.database.models import AgentResearchDigestModel
+__all__ += ['AgentResearchDigestModel']
+
+from module_agent.auth.adapters.database.models import AgentUserModel
+__all__ += ["AgentUserModel"]

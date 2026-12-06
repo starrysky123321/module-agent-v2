@@ -125,6 +125,21 @@ services:
       rabbitmq:
         condition: service_healthy
 
+  digest-worker:
+    <<: *app-security
+    build: .
+    image: module-agent:dev
+    restart: unless-stopped
+    command: ["uv", "run", "--no-sync", "python", "-m", "module_agent.cli.run_daily_digest", "--watch"]
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-module_agent}:${POSTGRES_PASSWORD:-module_agent_dev}@postgres:5432/${POSTGRES_DB:-module_agent}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
   code-worker:
     <<: *app-security
     build: .

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from module_agent.auth.security import validate_jwt_secret
 from module_agent.shared.logging import logger
 from module_agent.shared.database import database_engine
 from module_agent.shared.cache.redis import redis_client
@@ -31,6 +32,7 @@ from module_agent.literature.adapters.sources.http_client import (
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """管理应用启动和关闭时的资源生命周期。"""
     validate_runtime_security(app_settings)
+    validate_jwt_secret(app_settings.app_env.lower() == "production")
     logger.info("application starting")
     try:
         yield

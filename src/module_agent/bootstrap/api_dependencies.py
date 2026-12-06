@@ -33,9 +33,6 @@ from module_agent.literature.application.run import LiteratureRunService
 from module_agent.literature.domain.repositories.run import LiteratureRunRepository
 from module_agent.literature.application.execution import LiteratureRunExecutor
 from module_agent.literature.application.dispatch import LiteratureRunDispatcher
-from module_agent.shared.messaging.rabbitmq import (
-    rabbitmq_connection_manager,
-)
 from module_agent.literature.adapters.database.repositories.job_outbox import (
     SqlAlchemyLiteratureJobOutbox,
 )
@@ -115,7 +112,9 @@ from module_agent.supervision.application.observation_query import (
     SupervisorObservationQueryService,
 )
 from module_agent.code.domain.jobs import CodeJobQueue
-from module_agent.code.adapters.messaging.job_queue import RabbitMQCodeJobQueue
+from module_agent.code.adapters.database.repositories.job_outbox import (
+    SqlAlchemyCodeJobOutbox,
+)
 
 
 
@@ -351,8 +350,8 @@ def get_code_run_repository() -> TransactionalCodeRunRepository:
 
 
 def get_code_job_queue() -> CodeJobQueue:
-    """Return the RabbitMQ resource-aware Code Agent queue."""
-    return RabbitMQCodeJobQueue(rabbitmq_connection_manager)
+    """Return the transactional PostgreSQL outbox for Code Agent jobs."""
+    return SqlAlchemyCodeJobOutbox(async_session_factory)
 
 
 def get_code_run_service(

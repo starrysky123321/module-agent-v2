@@ -30,15 +30,17 @@ class RabbitMQCodeJobQueue:
         attempt: int,
         trace_id: UUID,
         compute_target: ComputeTarget = ComputeTarget.CPU,
+        message_id: str | None = None,
     ) -> str:
         """Publish one validated job to its resource queue."""
+        resolved_message_id = message_id or uuid4().hex
         job = CodeJob(
             request=request,
             attempt=attempt,
             trace_id=trace_id,
             compute_target=compute_target,
+            message_id=resolved_message_id,
         )
-        message_id = uuid4().hex
         connection = await self.connection_manager.get_connection()
         async with connection.channel(publisher_confirms=True) as channel:
             queue = await declare_code_job_topology(
@@ -49,7 +51,7 @@ class RabbitMQCodeJobQueue:
                     body=job.model_dump_json().encode("utf-8"),
                     content_type="application/json",
                     delivery_mode=DeliveryMode.PERSISTENT,
-                    message_id=message_id,
+                    message_id=resolved_message_id,
                     headers={
                         IDEMPOTENCY_KEY_HEADER: idempotency_key(
                             IdempotencyOperation.CODE_EXECUTE,
@@ -61,4 +63,4 @@ class RabbitMQCodeJobQueue:
                 routing_key=queue.name,
                 mandatory=True,
             )
-        return message_id
+        return resolved_message_id

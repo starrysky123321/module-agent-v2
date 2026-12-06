@@ -14,6 +14,7 @@ from module_agent.supervision.domain import SupervisorObservationSink
 from module_agent.validation.application.agent import ValidationAgent
 from module_agent.bootstrap.api_dependencies import (
     get_code_agent,
+    get_code_job_queue,
     get_module_build_workflow,
     get_module_workflow_service,
     get_module_workflow_coordinator,
@@ -53,6 +54,9 @@ from module_agent.literature.application.relevance import (
 )
 from module_agent.literature.adapters.database.repositories.job_outbox import (
     SqlAlchemyLiteratureJobOutbox,
+)
+from module_agent.code.adapters.database.repositories.job_outbox import (
+    SqlAlchemyCodeJobOutbox,
 )
 from module_agent.workflow.service import ModuleWorkflowService
 from module_agent.workflow.coordinator import (
@@ -162,6 +166,12 @@ def test_fastapi_builds_literature_agent_dependency_chain() -> None:
 
 def test_workflow_state_store_dependency_returns_shared_instance() -> None:
     assert get_workflow_state_store() is api_dependencies.workflow_state_store
+
+
+def test_code_job_queue_dependency_uses_outbox() -> None:
+    queue = get_code_job_queue()
+    assert isinstance(queue, SqlAlchemyCodeJobOutbox)
+    assert queue.session_factory is api_dependencies.async_session_factory
 
 
 def test_code_agent_dependency_uses_shared_clients_and_settings(

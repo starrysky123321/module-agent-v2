@@ -1,3 +1,4 @@
+from module_agent.memory.api.research_activity import Activity
 from fastapi import APIRouter, Depends, Path, Response, status
 from typing import Annotated
 
@@ -109,6 +110,7 @@ async def resume_module_workflow_after_literature(
 @literature_router.post("/runs/{run_id}/selection", response_model=PaperSelection, status_code=status.HTTP_201_CREATED,)
 async def selection(
     run_id: int,
+    activity: Activity,
     request: PaperSelectionRequest,
     coordinator: Annotated[
         ModuleWorkflowCoordinator,
@@ -116,7 +118,9 @@ async def selection(
     ],
 ) -> PaperSelection:
     """接收并确认用户提交的论文选择。"""
-    return await coordinator.confirm_paper_selection(run_id, request)
+    result = await coordinator.confirm_paper_selection(run_id, request)
+    activity.selected(run_id, result.selected_paper_ids)
+    return result
 
 
 @literature_router.post(
@@ -125,6 +129,7 @@ async def selection(
 )
 async def reselect_papers(
     run_id: int,
+    activity: Activity,
     request: PaperSelectionRequest,
     coordinator: Annotated[
         ModuleWorkflowCoordinator,
@@ -132,16 +137,20 @@ async def reselect_papers(
     ],
 ) -> PaperSelection:
     """在同一任务中换选或追加论文，并从代码阶段重新执行。"""
-    return await coordinator.reselect_papers(run_id, request)
+    result = await coordinator.reselect_papers(run_id, request)
+    activity.selected(run_id, result.selected_paper_ids)
+    return result
 
 
 @literature_router.post("/search", response_model=LiteratureBundle)
 async def search(
     request: SearchRequest,
-    agent: Annotated[LiteratureAgent, Depends(get_literature_agent)],
+    activity: Activity,    agent: Annotated[LiteratureAgent, Depends(get_literature_agent)],
 ) -> LiteratureBundle:
     """搜索符合条件的结果。"""
-    return await agent.run(request)
+    result = await agent.run(request)
+    activity.searched(request)
+    return result
     
     
 @literature_router.post(
@@ -151,10 +160,12 @@ async def search(
 )
 async def create_run(
     request: SearchRequest,
-    run_service: Annotated[LiteratureRunService, Depends(get_literature_run_service)],
+    activity: Activity,    run_service: Annotated[LiteratureRunService, Depends(get_literature_run_service)],
 ) -> LiteratureRun:
     """创建对应记录。"""
-    return await run_service.create_run(request)
+    run = await run_service.create_run(request)
+    activity.searched(request, run.id)
+    return run
 
 
 @literature_router.get(
