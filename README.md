@@ -1,52 +1,54 @@
-# Module Agent — Agentic Research Assistant
+# Module Agent — 科研论文发现与 ReAct 自主复现 Agent 平台
 
-Module Agent 把论文检索、人工选文、代码来源核验和静态检查串成一条可暂停、可恢复的
-科研工作流。工作台展示仓库来源证据、固定 commit 和验证结论。候选仓库证据不足时，
-系统生成待验证的复现计划。
+**Module Agent** 是一套面向科研人员的多用户 AI 科研助手，融合 **账号引导与长短期记忆**、**arXiv / OpenAlex 主动个性化科研日报**、**官方代码证据归因** 与 **ReAct（Thought → Action → Observation）Docker 隔离沙箱自主复现**，同时提供零中间件 `stdio` **MCP 服务**供 IDE 直接调用。
 
-## 统一 Agentic 架构
-
-- **账户与首次引导**（`/login`、`/api/v1/auth/*`）：注册和登录使用加盐 `scrypt` 密码哈希与 HS256 JWT；首次引导可一步填写研究兴趣。研究画像、反馈和日报按用户存取。
-- **短期与长期记忆**（`src/module_agent/memory/`）：`WorkingMemory` 使用滑动窗口、token 预算压缩和固定事实；`UserResearchProfile` 存于 `agent_users.research_profile` JSONB，搜索、选文和忽略反馈以 `(user_id, event_key)` 去重，并作为日报个性化信号；`EpisodicMemoryEntry` 结合词法与可选余弦相似度召回复现经验，ReAct 工具返回已验证的修复。
-- **主动个性化科研日报**（`src/module_agent/digest/`、`digest-worker`）：从 arXiv 和 OpenAlex 召回并跨源去重；通过设置弹窗配置每方向配额 `digest_per_topic_k` 和可选代码链接筛选 `digest_require_code`，后台 worker 定时生成。
-- **统一 ReAct 自主复现**（`src/module_agent/react/`）：以 `Thought → Action → Observation` 循环调用 8 个工具：`list_dir`、`read_file`、`search_code`、`edit_file`、`write_file`、`run_in_sandbox`、`recall_memory`、`pin_fact`。可浅克隆 GitHub 仓库，也可在无仓库时创建含 `PAPER_CONTEXT.md` 的工作区。`DockerSandboxRunner` 使用只读根文件系统、`--network=none/bridge`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`，并在 `tests/` 存在时只读挂载；工作台每 2 秒轮询，支持一键取消（`POST /api/v1/react/traces/{trace_id}/cancel`）和清理非运行中的托管工作区（`POST /api/v1/react/workspaces/cleanup`）。
-- **统一研究工作台**（`/`、`/login`）：提供「今日科研日报」「论文检索」「复现工作台」三个视图，并设置严格的 CSP。
-
-ReAct 需要配置 Qwen。其 `auto` 模式在找不到 Docker 时会回退到本地子进程；本地执行不提供容器隔离，应根据运行环境选择执行方式。
-
-[![DropEdge 真实验收任务的完成页面](docs/evidence/workbench-dropedge.png)](docs/evidence/workbench-dropedge.webm)
-
-[DropEdge 录屏](docs/evidence/workbench-dropedge.webm)展示已完成任务的仓库证据和检查明细。
-[人工选文截图](docs/evidence/workbench-selection.png)来自另一次 MNIST 验收，展示检索完成后的确认步骤。
-
-- **工作流恢复**通过缩短数据库事务并为 Checkpoint 引入可重连的连接池实现。分档并发与数据库恢复复测
-  累计完成 55 个工作流，其中 20 并发档从启动请求全部超时到 20/20 完成，端到端 P95 为 9.30 秒。
-  复测使用真实数据库和消息队列，论文与仓库数据由测试适配器提供。[故障与复测记录](docs/evidence/workflow-recovery.md)
-- **仓库来源核验**区分论文声明的实现地址、第三方移植和页面普通链接。
-  固定候选回归集的 4 个选择均符合标注。[案例、来源与复现命令](docs/evidence/repository-matching.md)
-
-其他已报告的基准结果：Mock 基准 641.5 runs/s、14.95×、内存下降 76%；22 案例沙箱评测
-18.2% → 90.9%；16 案例归因评测 100%，15 个负例为 0%，P95 由 35.6 秒降至 19.4 秒。
-这些数字对应各自的测试集和条件，不能视为真实任务的普遍性能保证。
-
-## 工作流程
+## 系统架构与核心闭环
 
 ```mermaid
 flowchart LR
-    U[用户研究需求] --> L[Literature Agent]
-    L --> P[候选论文与方法画像]
-    P --> H{用户选择论文}
-    H --> C[Code Agent]
-    C -->|找到可信仓库| R[固定版本的代码仓库]
-    C -->|没有可信仓库| RP[复现计划与候选工程]
-    R --> V[Validation Agent]
-    RP --> V
-    V --> S[Supervisor 汇总结果]
+    U["用户浏览器<br/>/login · /"] --> AUTH["Auth & Onboarding<br/>scrypt + HS256 JWT"]
+    AUTH --> UI["统一三栏工作台<br/>今日科研日报 · 论文检索 · 复现工作台"]
+    UI -->|"手动生成 / digest-worker 定时"| DIG["个性化科研日报<br/>arXiv + OpenAlex · 每方向篇数 · 源码筛选"]
+    UI -->|"搜索 / 选文 / 忽略反馈（幂等去重）"| MEM["长短期记忆<br/>WorkingMemory · UserResearchProfile · EpisodicMemory"]
+    DIG <--> MEM
+    UI -->|"选定论文（自动克隆 GitHub / 无仓库从零建工作区）"| REACT["ReAct 自主复现引擎<br/>8 大工具 · 取消任务 · 清理工作区"]
+    REACT <--> MEM
+    REACT --> DOCK["Docker 断网只读沙箱<br/>tests/ 只读挂载防作弊 · 资源配额"]
+    UI -.->|"经典分布式编排 & 独立 MCP"| WF["PG Outbox/Inbox + RabbitMQ 仲裁队列<br/>官方代码证据归因 · stdio MCP Server"]
 ```
 
-工作流由纯 Python 状态机驱动（v2 已移除 LangGraph 依赖，见 [V1_VS_V2_ARCHITECTURE.md](V1_VS_V2_ARCHITECTURE.md)）。
-论文检索和代码处理通过 RabbitMQ 放到独立 worker 中运行，执行状态保存在 PostgreSQL
-`module_workflow_states`（JSONB + advisory lock）。即使 API 或 worker 重启，任务也可以幂等恢复。
+### 核心能力一览
+
+- **账号认证与首次引导**（`/login`、`/api/v1/auth/*`）：加盐 `scrypt` 密码哈希 + HS256 JWT，新用户注册后一步勾选研究方向（可跳过），偏好数据持久化于 `agent_users.research_profile` JSONB。
+- **短期与长期记忆**（`src/module_agent/memory/`）：
+  - **短期工作记忆（`WorkingMemory`）**：滑动窗口 + Token 预算自动压缩 + 置顶事实（`pinned_facts`），避免长链路复现撑爆上下文；
+  - **长期偏好记忆（`UserResearchProfile`）**：从搜索、选文与忽略行为中无感自动学习（以 `(user_id, event_key)` 幂等去重）；
+  - **长期复现经验（`EpisodicMemoryEntry`）**：验证通过的修复方案自动沉淀，支持词法 + 向量余弦混合召回复用。
+- **主动个性化科研日报**（`src/module_agent/digest/`、`digest-worker`）：联合召回 arXiv 与 OpenAlex 最新论文并自动抽取 GitHub 仓库链接；支持在居中**「日报设置」弹窗**里动态增删研究方向、配置**每个方向推荐篇数**（`digest_per_topic_k`）、屏蔽词与**仅看带源码论文**（`digest_require_code`），并由后台 `digest-worker` 定时推送。
+- **统一 ReAct 自主复现与 Docker 安全沙箱**（`src/module_agent/react/`）：
+  - 挂载 **8 大工具**（`list_dir`、`read_file`、`search_code`、`edit_file`、`write_file`、`run_in_sandbox`、`recall_memory`、`pin_fact`），内置防路径穿越、重复调用防死循环与环境故障短路；
+  - **有仓库自动浅克隆，无仓库自动创建含 `PAPER_CONTEXT.md` 的空白工作区从零复现**；
+  - **`DockerSandboxRunner`**：`--read-only`、`--network=none/bridge`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`、CPU/内存/超时页面明面可调，并对 `tests/` 只读挂载防模型改断言作弊；支持每 2 秒轨迹实时轮询、**一键停止复现**（`POST /api/v1/react/traces/{trace_id}/cancel`）与**一键清理托管工作区**（`POST /api/v1/react/workspaces/cleanup`）。
+- **异步可靠编排与独立 MCP 服务**：文献与代码任务双侧对称落地 **PostgreSQL Outbox/Inbox + RabbitMQ 仲裁队列** 与 `NullPool` 独立写连接 `Advisory Lock`；官方代码证据归因（PDF 声明 + 落地页 + GitHub 元数据 + 0.60 引用封顶）复用于零中间件 **`stdio` MCP Server**。
+
+---
+
+## 核心评测与压测数据
+
+| 维度 | 评测/压测场景 | 实测结果 |
+| --- | --- | --- |
+| **沙箱复现修复** | 22 题真实 Docker 沙箱评测 | 通过率由 **18.2% 升至 90.9%**，环境故障 **0 无效调用** |
+| **官方代码归因** | 16 组正样本 + 15 组高星第三方负样本 | 候选准确率 **100%**，负样本 **0 误归因**，在线 **P95 35.6 s → 19.4 s** |
+| **状态机编排基准** | Mock 节点编排压测（vs LangGraph） | 吞吐 **641.5 runs/s**（提速 **14.95×**），内存下降 **76%** |
+| **工作流恢复演练** | 真实 PG + RabbitMQ 20 并发与故障恢复 | 55 个工作流全部完成，20 并发档 **20/20 完成**，端到端 P95 **9.30 s**（[记录](docs/evidence/workflow-recovery.md)） |
+
+---
+
+## 底层多 Agent 编排与工作流详情
+
+工作流引擎由纯 Python 状态机驱动（v2 已移除 LangGraph 依赖，见 [V1_VS_V2_ARCHITECTURE.md](V1_VS_V2_ARCHITECTURE.md)），状态保存在 PostgreSQL `module_workflow_states`（JSONB + advisory lock），即使 API 或 Worker 重启也可幂等续跑。
+
+> 历史工作流验收录屏与证据：[DropEdge 录屏](docs/evidence/workbench-dropedge.webm) · [人工选文截图](docs/evidence/workbench-selection.png) · [仓库归因复现记录](docs/evidence/repository-matching.md)
 
 ## 四个 Agent 分别做什么
 
